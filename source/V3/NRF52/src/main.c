@@ -2,6 +2,9 @@
 #include <zephyr/sys/printk.h>
 #include <zephyr/sys/util.h>
 #include <zephyr/sys/byteorder.h>
+#include <zephyr/sys/reboot.h>
+#include <zephyr/sys/atomic.h>
+#include <zephyr/device.h>
 #include <zephyr/usb/usb_device.h>
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/uart.h>
@@ -15,12 +18,13 @@
 #include <zephyr/bluetooth/controller.h>
 
 #include <string.h>
+#include "pairing_policy.h"
 
 /* ==========================================================================
  * Version / hardware
  * ========================================================================== */
 
-#define TRUESHIFTER_VERSION  "3.2.1"
+#define TRUESHIFTER_VERSION  "3.2.1-pinned"
 #define TRUESHIFTER_HARDWARE "nRF52840"
 
 #define ID_SUIT  0
@@ -140,7 +144,7 @@ enum tx_stage {
 
 static enum tx_stage tx_stage = TX_IDLE;
 static uint8_t ems_frame[20];
-static bool ems_test_done;
+
 
 #define EMS_BMP_A_MASK     0xF000
 #define EMS_BMP_B_MASK     0xF000
@@ -171,6 +175,56 @@ static struct bt_conn *conn_arm_l;
 static struct bt_conn *conn_arm_r;
 
 static struct bt_le_ext_adv *adv_set[ID_COUNT];
+static struct ts_peer pinned_vest;
+static struct ts_peer pinned_headset;
+static bool pins_ready;
+static atomic_t discovery_mode;
+
+static bool match_peer(const struct ts_peer *expected, const bt_addr_le_t *addr)
+{
+	if (!addr) return false;
+	struct ts_peer actual;
+	switch (addr->type) {
+	case BT_ADDR_LE_PUBLIC:
+	case BT_ADDR_LE_PUBLIC_ID: actual.type = 0; break;
+	case BT_ADDR_LE_RANDOM:
+	case BT_ADDR_LE_RANDOM_ID: actual.type = 1; break;
+	default: return false;
+	}
+	memcpy(actual.bytes, addr->a.val, sizeof(actual.bytes));
+	return ts_peer_matches(expected, &actual);
+}
+
+static bool allowed_headset(struct bt_conn *conn)
+{
+	struct bt_conn_info info;
+	return pins_ready && !atomic_get(&discovery_mode) && conn &&
+	       bt_conn_get_info(conn, &info) == 0 &&
+	       info.role == BT_CONN_ROLE_PERIPHERAL && info.id < ID_COUNT &&
+	       match_peer(&pinned_headset, bt_conn_get_dst(conn));
+}
+
+static bool allowed_input(struct bt_conn *conn)
+{
+	return allowed_headset(conn) && bt_conn_get_security(conn) >= BT_SECURITY_L2 &&
+	       (conn == conn_suit || conn == conn_arm_l || conn == conn_arm_r);
+}
+
+
+
+/* Serialized explicitly: version, type+6 bytes for vest and headset. */
+static int pairing_settings_set(const char *name, size_t len,
+			       settings_read_cb read_cb, void *cb_arg)
+{
+	if (strcmp(name, "pins") != 0) return -ENOENT;
+	uint8_t blob[TS_PAIR_BLOB_SIZE];
+	pins_ready = false;
+	if (len != sizeof(blob) || read_cb(cb_arg, blob, sizeof(blob)) != sizeof(blob)) return 0;
+	pins_ready = ts_pair_decode(blob, sizeof(blob), &pinned_vest, &pinned_headset);
+	return 0;
+}
+
+SETTINGS_STATIC_HANDLER_DEFINE(ts_pair, "ts_pair", NULL, pairing_settings_set, NULL, NULL);
 
 static uint16_t tg_svc_start;
 static uint16_t tg_svc_end;
@@ -317,6 +371,8 @@ static ssize_t read_buf(struct bt_conn *conn, const struct bt_gatt_attr *attr,
 static ssize_t write_buf(struct bt_conn *conn, const struct bt_gatt_attr *attr,
 			 const void *buf, uint16_t len, uint16_t offset, uint8_t flags)
 {
+	if (!allowed_input(conn)) return BT_GATT_ERR(BT_ATT_ERR_AUTHORIZATION);
+
 	struct gatt_buf *g = attr->user_data;
 
 	if (offset + len > g->len) {
@@ -390,13 +446,15 @@ static ssize_t read_serial(struct bt_conn *conn, const struct bt_gatt_attr *attr
 static ssize_t write_serial(struct bt_conn *conn, const struct bt_gatt_attr *attr,
 			    const void *buf, uint16_t len, uint16_t offset, uint8_t flags)
 {
+	if (!allowed_input(conn)) return BT_GATT_ERR(BT_ATT_ERR_AUTHORIZATION);
+
 	uint8_t *dst = serial_for_conn(conn);
 
 	if (offset + len > 10) {
 		return BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);
 	}
 
-	memcpy(dst + offset, buf, len);
+	if (memcmp(dst + offset, buf, len) != 0) return BT_GATT_ERR(BT_ATT_ERR_WRITE_NOT_PERMITTED);
 	return len;
 }
 
@@ -422,6 +480,8 @@ static ssize_t read_bh_config(struct bt_conn *conn, const struct bt_gatt_attr *a
 static ssize_t write_bh_config(struct bt_conn *conn, const struct bt_gatt_attr *attr,
 			       const void *buf, uint16_t len, uint16_t offset, uint8_t flags)
 {
+	if (!allowed_input(conn)) return BT_GATT_ERR(BT_ATT_ERR_AUTHORIZATION);
+
 	uint8_t *cfg = config_for_conn(conn);
 
 	if (offset + len > 3) {
@@ -520,7 +580,6 @@ static void diag_dump(void)
 	       ems_base_power, enable_tactosy);
 }
 
-static void send_test_ems(void);
 #if TG_TEST_VIBRATION
 static void send_test_vibration(void);
 #endif
@@ -844,6 +903,13 @@ static void handle_arm_write(struct bt_conn *conn, const uint8_t *payload,
 static ssize_t bh_motor_write(struct bt_conn *conn, const struct bt_gatt_attr *attr,
 			      const void *buf, uint16_t len, uint16_t offset, uint8_t flags)
 {
+	if (!allowed_input(conn)) return BT_GATT_ERR(BT_ATT_ERR_AUTHORIZATION);
+	k_mutex_lock(&state_mutex, K_FOREVER);
+	bool ready = is_connected_to_truegear;
+	k_mutex_unlock(&state_mutex);
+	if (!ready) return BT_GATT_ERR(BT_ATT_ERR_UNLIKELY);
+
+
 	if (flags & BT_GATT_WRITE_FLAG_PREPARE) {
 		return 0;
 	}
@@ -942,6 +1008,8 @@ static ssize_t read_ts_config(struct bt_conn *conn, const struct bt_gatt_attr *a
 static ssize_t write_ts_config(struct bt_conn *conn, const struct bt_gatt_attr *attr,
 			       const void *buf, uint16_t len, uint16_t offset, uint8_t flags)
 {
+	if (!allowed_input(conn)) return BT_GATT_ERR(BT_ATT_ERR_AUTHORIZATION);
+
 	const uint8_t *p = buf;
 
 	if ((offset + len) > (uint16_t)TS_CFG_LEN) {
@@ -1310,7 +1378,8 @@ static void start_discovery(struct bt_conn *conn)
 
 static int send_raw_frame(const uint8_t *frame)
 {
-	if (tg_conn == NULL || tg_rx_handle == 0U) {
+	if (!pins_ready || atomic_get(&discovery_mode) || tg_conn == NULL || tg_rx_handle == 0U ||
+	    !match_peer(&pinned_vest, bt_conn_get_dst(tg_conn))) {
 		return -ENOTCONN;
 	}
 
@@ -1421,68 +1490,6 @@ static void send_test_vibration(void)
 }
 #endif
 
-static struct bt_gatt_write_params test_ems_params;
-static uint8_t test_ems_frame[20];
-
-static void test_ems_cb(struct bt_conn *conn, uint8_t err, struct bt_gatt_write_params *params)
-{
-	if (err) printk("[TX] *** TEST EMS REJECTED: 0x%02x ***\n", err);
-	else printk("[TX] *** TEST EMS ACCEPTED ***\n");
-}
-
-static void send_test_ems(void)
-{
-	if (tg_conn == NULL || tg_rx_handle == 0U) return;
-
-	uint8_t slider = 30;
-	uint8_t base100;
-
-	k_mutex_lock(&config_mutex, K_FOREVER);
-	slider = ems_intensity;
-	base100 = ems_base_power;
-	k_mutex_unlock(&config_mutex);
-
-	uint32_t current = ((uint32_t)base100 * 100U * (100U + 14U * (uint32_t)slider)) / 1000U;
-
-	struct ems_pulse_params pp = {
-		.type = 0x12,
-		.start_ms = 0,
-		.end_ms = 250,
-		.interval = 2,
-		.start_pct = 35,
-	};
-
-	static const struct {
-		uint16_t a;
-		uint16_t b;
-		const char *label;
-	} sweep[3] = {
-		{ EMS_BMP_A_MASK, EMS_BMP_B_MASK, "BOTH" },
-		{ EMS_BMP_A_MASK, 0x0000U,        "GROUP A (L)" },
-		{ 0x0000U,        EMS_BMP_B_MASK, "GROUP B (R)" },
-	};
-
-	printk("[TX] TEST EMS SWEEP — current=%u (slider=%u%%, base=%u00)\n",
-	       current, slider, base100);
-
-	for (int i = 0; i < 3; i++) {
-		build_ems_frame(test_ems_frame, current, sweep[i].a, sweep[i].b, &pp);
-		if (i == 0) {
-			test_ems_params.func = test_ems_cb;
-			test_ems_params.handle = tg_rx_handle;
-			test_ems_params.offset = 0;
-			test_ems_params.data = test_ems_frame;
-			test_ems_params.length = sizeof(test_ems_frame);
-			bt_gatt_write(tg_conn, &test_ems_params);
-		} else {
-			send_raw_frame(test_ems_frame);
-		}
-		k_msleep(1500);
-	}
-
-	last_send_time = k_uptime_get_32();
-}
-
 /* ==========================================================================
  * TrueGear scanning
  * ========================================================================== */
@@ -1523,6 +1530,19 @@ static void device_found(const bt_addr_le_t *addr, int8_t rssi, uint8_t type,
 	bt_data_parse(ad, eir_found, &found);
 	if (!found) return;
 
+	if (!pins_ready || atomic_get(&discovery_mode)) {
+		if (!atomic_get(&discovery_mode)) return;
+		static uint32_t last_log;
+		uint32_t now = k_uptime_get_32();
+		if (now - last_log < 1000U) return;
+		last_log = now;
+		char addr_str[BT_ADDR_LE_STR_LEN];
+		bt_addr_le_to_str(addr, addr_str, sizeof(addr_str));
+		printk("[PAIR] TrueGear candidate: %s (type %u)\n", addr_str, addr->type);
+		return; /* Never connect during enrollment. */
+	}
+	if (!match_peer(&pinned_vest, addr)) return;
+
 	if (tg_conn != NULL || is_connected_to_truegear || tg_connecting) return;
 
 	int err = bt_le_scan_stop();
@@ -1549,6 +1569,7 @@ static struct bt_le_scan_param scan_param = {
 
 static void start_scan(void)
 {
+	if (!pins_ready && !atomic_get(&discovery_mode)) return;
 	k_mutex_lock(&state_mutex, K_FOREVER);
 	if (is_scanning || is_connected_to_truegear || do_connect || tg_connecting) {
 		k_mutex_unlock(&state_mutex);
@@ -1567,6 +1588,13 @@ static void start_scan(void)
 
 static bool connect_to_truegear(const bt_addr_le_t *addr)
 {
+	if (!pins_ready || atomic_get(&discovery_mode) || !match_peer(&pinned_vest, addr)) {
+		k_mutex_lock(&state_mutex, K_FOREVER);
+		tg_connecting = false;
+		k_mutex_unlock(&state_mutex);
+		return false;
+	}
+
 	if (tg_conn != NULL) {
 		k_mutex_lock(&state_mutex, K_FOREVER);
 		tg_connecting = false;
@@ -1613,25 +1641,55 @@ static void connected(struct bt_conn *conn, uint8_t conn_err)
 		return;
 	}
 
-	(void)bt_conn_get_info(conn, &info);
+	if (bt_conn_get_info(conn, &info) != 0) {
+		(void)bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+		return;
+	}
 
 	if (info.role == BT_CONN_ROLE_CENTRAL) {
+		if (!pins_ready || atomic_get(&discovery_mode) ||
+		    !match_peer(&pinned_vest, bt_conn_get_dst(conn))) {
+			(void)bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+			return;
+		}
 		printk("[CLIENT] TrueGear connected\n");
 		(void)bt_conn_le_param_update(conn, BT_LE_CONN_PARAM(6, 12, 0, 500));
 		start_discovery(conn);
 		return;
 	}
 
+	bool enrolling = atomic_get(&discovery_mode) && !pins_ready && info.id < ID_COUNT;
+	if (!allowed_headset(conn) && !enrolling) {
+		printk("[PAIR] Rejected headset: %s (type %u)\n",
+		       addr_str, bt_conn_get_dst(conn)->type);
+		(void)bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+		return;
+	}
+	if (enrolling)
+		printk("[PAIR] Headset candidate: %s (type %u)\n", addr_str, bt_conn_get_dst(conn)->type);
+
 	switch (info.id) {
 	case ID_SUIT:
+		if (conn_suit) {
+			(void)bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+			return;
+		}
 		conn_suit = bt_conn_ref(conn);
 		printk("[ID] SUIT connected (%s)\n", addr_str);
 		break;
 	case ID_ARML:
+		if (conn_arm_l) {
+			(void)bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+			return;
+		}
 		conn_arm_l = bt_conn_ref(conn);
 		printk("[ID] ARM_L connected (%s)\n", addr_str);
 		break;
 	case ID_ARMR:
+		if (conn_arm_r) {
+			(void)bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+			return;
+		}
 		conn_arm_r = bt_conn_ref(conn);
 		printk("[ID] ARM_R connected (%s)\n", addr_str);
 		break;
@@ -1640,6 +1698,8 @@ static void connected(struct bt_conn *conn, uint8_t conn_err)
 	}
 
 	stop_advertising_id(info.id);
+	if (bt_conn_set_security(conn, BT_SECURITY_L2) != 0)
+		(void)bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
 }
 
 static void disconnected(struct bt_conn *conn, uint8_t reason)
@@ -1653,6 +1713,12 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
 		k_mutex_lock(&state_mutex, K_FOREVER);
 		is_connected_to_truegear = false;
 		k_mutex_unlock(&state_mutex);
+		k_mutex_lock(&motor_mutex, K_FOREVER);
+		memset(current_motor_state, 0, sizeof(current_motor_state));
+		memset(last_sent_motor_state, 0, sizeof(last_sent_motor_state));
+		has_new_data = false;
+		tx_stage = TX_IDLE;
+		k_mutex_unlock(&motor_mutex);
 		tg_rx_handle = 0;
 		tg_tx_handle = 0;
 		bt_conn_unref(tg_conn);
@@ -1693,6 +1759,12 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
 		start_advertising_id(ID_ARMR);
 		return;
 	}
+
+	struct bt_conn_info info;
+	if (bt_conn_get_info(conn, &info) == 0 && info.role == BT_CONN_ROLE_PERIPHERAL &&
+	    info.id < ID_COUNT) {
+		start_advertising_id(info.id);
+	}
 }
 
 /* ==========================================================================
@@ -1701,20 +1773,30 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
 
 static void pairing_confirm(struct bt_conn *conn)
 {
-	bt_conn_auth_pairing_confirm(conn);
+	struct bt_conn_info info;
+	if (allowed_headset(conn) || (atomic_get(&discovery_mode) && !pins_ready &&
+	    bt_conn_get_info(conn, &info) == 0 && info.role == BT_CONN_ROLE_PERIPHERAL))
+		bt_conn_auth_pairing_confirm(conn);
+	else
+		bt_conn_auth_cancel(conn);
 }
 
 static enum bt_security_err pairing_accept(struct bt_conn *conn,
 					   const struct bt_conn_pairing_feat *const feat)
 {
-	return BT_SECURITY_ERR_SUCCESS;
+	struct bt_conn_info info;
+	if (allowed_headset(conn)) return BT_SECURITY_ERR_SUCCESS;
+	if (atomic_get(&discovery_mode) && !pins_ready &&
+	    bt_conn_get_info(conn, &info) == 0 && info.role == BT_CONN_ROLE_PERIPHERAL)
+		return BT_SECURITY_ERR_SUCCESS;
+	return BT_SECURITY_ERR_AUTH_REQUIREMENT;
 }
 
 static void pairing_complete(struct bt_conn *conn, bool bonded)
 {
 	char addr_str[BT_ADDR_LE_STR_LEN];
 	bt_addr_le_to_str(bt_conn_get_dst(conn), addr_str, sizeof(addr_str));
-	printk("[SMP] Pairing completed: %s, bonded: %d\n", addr_str, bonded);
+	printk("[SMP] Pairing completed: %s, type %u, bonded: %d\n", addr_str, bt_conn_get_dst(conn)->type, bonded);
 }
 
 static void pairing_failed(struct bt_conn *conn, enum bt_security_err reason)
@@ -1734,9 +1816,21 @@ static struct bt_conn_auth_info_cb conn_auth_info_callbacks = {
 	.pairing_failed = pairing_failed,
 };
 
+static void identity_resolved(struct bt_conn *conn, const bt_addr_le_t *rpa,
+			      const bt_addr_le_t *identity)
+{
+	if (atomic_get(&discovery_mode) && !pins_ready) {
+		char addr_str[BT_ADDR_LE_STR_LEN];
+		bt_addr_le_to_str(identity, addr_str, sizeof(addr_str));
+		printk("[PAIR] Resolved headset identity: %s (type %u)\n",
+		       addr_str, identity->type);
+	}
+}
+
 BT_CONN_CB_DEFINE(conn_callbacks) = {
 	.connected = connected,
 	.disconnected = disconnected,
+	.identity_resolved = identity_resolved,
 };
 
 /* ==========================================================================
@@ -1754,12 +1848,12 @@ static struct bt_gatt_cb gatt_callbacks = {
 
 static bool gatt_auth_read(struct bt_conn *conn, const struct bt_gatt_attr *attr)
 {
-	return true;
+	return allowed_headset(conn) || (atomic_get(&discovery_mode) && !pins_ready);
 }
 
 static bool gatt_auth_write(struct bt_conn *conn, const struct bt_gatt_attr *attr)
 {
-	return true;
+	return allowed_input(conn);
 }
 
 static struct bt_gatt_authorization_cb gatt_auth_cb = {
@@ -1904,28 +1998,145 @@ static void create_advertising_sets(void)
  * Sleeve identity creation
  * ========================================================================== */
 
-static void create_arm_identities(void)
+static bool create_local_identities(void)
 {
-	static const struct {
-		uint8_t val[6];
-		const char *desc;
-	} rand_ids[2] = {
-		{ { 0xD1, 0xB2, 0xA1, 0x1B, 0x5A, 0xF2 }, "ARM_L" },
-		{ { 0xD2, 0xB2, 0xA1, 0x1B, 0x5A, 0xF2 }, "ARM_R" },
-	};
+	bt_addr_le_t ids[ID_COUNT];
+	size_t count = ARRAY_SIZE(ids);
+	bt_id_get(ids, &count);
+	while (count < ID_COUNT) {
+		int id = bt_id_create(NULL, NULL);
+		if (id < 0 || id != count) return false;
+		count = ARRAY_SIZE(ids);
+		bt_id_get(ids, &count);
+		if (count <= (size_t)id) return false;
+	}
+	if (count != ID_COUNT) return false;
 
-	for (uint8_t i = 0; i < 2; i++) {
-		bt_addr_le_t addr;
-		addr.type = BT_ADDR_LE_RANDOM;
-		memcpy(addr.a.val, rand_ids[i].val, sizeof(addr.a.val));
+	uint8_t *serials[] = { bh_serial_suit, bh_serial_arml, bh_serial_armr };
+	for (uint8_t i = 0; i < ID_COUNT; i++) {
+		if (!bt_addr_le_cmp(&ids[i], BT_ADDR_LE_ANY)) return false;
+		for (uint8_t j = 0; j < i; j++)
+			if (!bt_addr_le_cmp(&ids[i], &ids[j])) return false;
+		memcpy(serials[i], ids[i].a.val, 6);
+		serials[i][6] = ids[i].type;
+		serials[i][7] = i;
+		serials[i][8] = 0x54;
+		serials[i][9] = 0x53;
+		char addr_str[BT_ADDR_LE_STR_LEN];
+		bt_addr_le_to_str(&ids[i], addr_str, sizeof(addr_str));
+		printk("[PAIR] Local %s: %s\n", id_name[i], addr_str);
+	}
+	return true;
+}
 
-		int err = bt_id_create(&addr, NULL);
-		if (err < 0) {
-			printk("[BLE] Identity %u (%s) bt_id_create failed (%d)\n",
-			       i + 1, rand_ids[i].desc, err);
+/* USB-only commissioning. Do not write peer addresses through BLE or
+ * automatically select the first headset/west. Pairings survive ordinary boots. */
+static void pair_console_command(char *line)
+{
+	if (strcmp(line, "help") == 0) {
+		printk("USB pairing: status | discover | pair P:.. R:.. | clear-pair\n");
+		return;
+	}
+	if (strcmp(line, "status") == 0) {
+		printk("[PAIR] %s\n", pins_ready ? "locked" :
+		       atomic_get(&discovery_mode) ? "enrollment (no output)" : "unconfigured (no output)");
+		if (pins_ready) {
+			char vest[BT_ADDR_LE_STR_LEN], headset[BT_ADDR_LE_STR_LEN];
+			bt_addr_le_t v = { .type = pinned_vest.type };
+			bt_addr_le_t h = { .type = pinned_headset.type };
+			memcpy(v.a.val, pinned_vest.bytes, 6);
+			memcpy(h.a.val, pinned_headset.bytes, 6);
+			bt_addr_le_to_str(&v, vest, sizeof(vest));
+			bt_addr_le_to_str(&h, headset, sizeof(headset));
+			printk("[PAIR] Vest %s; headset %s\n", vest, headset);
+		}
+		return;
+	}
+	if (strcmp(line, "discover") == 0) {
+		if (pins_ready || atomic_get(&discovery_mode)) return;
+		atomic_set(&discovery_mode, 1);
+		create_advertising_sets();
+		start_advertising();
+		start_scan();
+		printk("[PAIR] Enrollment ON. All output blocked. Pair only the intended headset.\n");
+		return;
+	}
+	if (strncmp(line, "pair ", 5) == 0) {
+		if (pins_ready || !atomic_get(&discovery_mode)) {
+			printk("[PAIR] Rejected. Start discover on an unconfigured board.\n");
+			return;
+		}
+		char *vest = line + 5;
+		char *headset = strchr(vest, ' ');
+		if (!headset) return;
+		*headset++ = '\0';
+		struct ts_peer v, h;
+		if (!ts_peer_parse(vest, &v) || !ts_peer_parse(headset, &h) ||
+		    ts_peer_matches(&v, &h)) {
+			printk("[PAIR] Invalid or identical pins. Use stable P: or R: identity addresses.\n");
+			return;
+		}
+		uint8_t data[TS_PAIR_BLOB_SIZE];
+		if (!ts_pair_encode(&v, &h, data)) return;
+		int err = settings_save_one("ts_pair/pins", data, sizeof(data));
+		if (err) {
+			printk("[PAIR] Save failed (%d); no authorization granted.\n", err);
+			return;
+		}
+		printk("[PAIR] Saved. Restarting into locked mode.\n");
+		k_msleep(300);
+		sys_reboot(SYS_REBOOT_COLD);
+		return;
+	}
+	if (strcmp(line, "clear-pair") == 0) {
+		/* Do not change routing while a vest or active game is connected. */
+		k_mutex_lock(&state_mutex, K_FOREVER);
+		bool busy = tg_conn || is_connected_to_truegear || tg_connecting || do_connect;
+		k_mutex_unlock(&state_mutex);
+		if (busy || conn_suit || conn_arm_l || conn_arm_r) {
+			printk("[PAIR] Disconnect/power off the vest and headset first.\n");
+			return;
+		}
+		int err = settings_delete("ts_pair/pins");
+		if (err) {
+			printk("[PAIR] Delete failed (%d).\n", err);
+			return;
+		}
+		/* Revoke all old headset bonds, including separate sleeve identities. */
+		for (uint8_t id = 0; id < ID_COUNT; id++) {
+			err = bt_unpair(id, NULL);
+			if (err) printk("[PAIR] Bond removal id %u failed (%d)\n", id, err);
+		}
+		printk("[PAIR] Cleared. Restarting into unconfigured mode.\n");
+		k_msleep(300);
+		sys_reboot(SYS_REBOOT_COLD);
+		return;
+	}
+	printk("[PAIR] Unknown command. Type help.\n");
+}
+
+static void poll_pair_console(void)
+{
+	const struct device *dev = DEVICE_DT_GET(DT_CHOSEN(zephyr_console));
+	static char line[64];
+	static size_t used;
+	static bool overflow;
+	unsigned char ch;
+	if (!device_is_ready(dev)) return;
+	/* Limit work per loop; no unbounded polling during BLE activity. */
+	for (unsigned i = 0; i < 64 && uart_poll_in(dev, &ch) == 0; i++) {
+		if (ch == '\n' || ch == '\r') {
+			if (!overflow && used) {
+				line[used] = '\0';
+				pair_console_command(line);
+			}
+			used = 0;
+			overflow = false;
+		} else if (ch >= 32 && ch <= 126) {
+			if (used < sizeof(line) - 1) line[used++] = (char)ch;
+			else overflow = true;
 		} else {
-			printk("[BLE] Identity %u (%s) set (id=%d, rand-static)\n",
-			       i + 1, rand_ids[i].desc, err);
+			overflow = true;
 		}
 	}
 }
@@ -1955,8 +2166,6 @@ int main(void)
 	printk("   Board: %s\n", TRUESHIFTER_HARDWARE);
 	printk("=======================================\n\n");
 
-	static const uint8_t pub_mac[6] = { 0xC3, 0xB2, 0xA1, 0x1B, 0x5A, 0xE0 };
-	bt_ctlr_set_public_addr(pub_mac);
 
 	err = bt_enable(NULL);
 	if (err) {
@@ -1965,17 +2174,25 @@ int main(void)
 	}
 	printk("Bluetooth initialized\n");
 
-	create_arm_identities();
-
 	err = settings_subsys_init();
 	if (err) {
 		printk("[NVS] settings_subsys_init failed (%d)\n", err);
-	} else {
-		err = settings_load();
-		if (err) {
-			printk("[NVS] settings_load failed (%d)\n", err);
-		}
+		return 0;
 	}
+	err = settings_load();
+	if (err) {
+		printk("[NVS] settings_load failed (%d)\n", err);
+		return 0;
+	}
+	if (!create_local_identities()) {
+		printk("[PAIR] Could not initialize separate identities; stopping.\n");
+		return 0;
+	}
+	if (!pins_ready)
+		printk("[PAIR] No valid pins. USB: discover, pair <vest> <headset>. No output.\n");
+	else
+		printk("[PAIR] Stored peer pins loaded.\n");
+
 
 	printk("[NVS] Config loaded:\n");
 	k_mutex_lock(&config_mutex, K_FOREVER);
@@ -1986,24 +2203,27 @@ int main(void)
 	printk("-----------------------------------------\n");
 
 	err = bt_conn_auth_cb_register(&conn_auth_callbacks);
-	if (err) printk("[SMP] auth_cb_register failed (%d)\n", err);
+	if (err) { printk("[SMP] auth_cb_register failed (%d)\n", err); return 0; }
 
 	err = bt_conn_auth_info_cb_register(&conn_auth_info_callbacks);
-	if (err) printk("[SMP] auth_info_cb_register failed (%d)\n", err);
+	if (err) { printk("[SMP] auth_info_cb_register failed (%d)\n", err); return 0; }
 
 	bt_gatt_cb_register(&gatt_callbacks);
 
 	err = bt_gatt_authorization_cb_register(&gatt_auth_cb);
-	if (err) printk("[GATT] authorization_cb_register failed (%d)\n", err);
+	if (err) { printk("[GATT] authorization_cb_register failed (%d)\n", err); return 0; }
 
-	create_advertising_sets();
-	start_advertising();
+	if (pins_ready) {
+		create_advertising_sets();
+		start_advertising();
+	}
 	start_scan();
 
 	printk("[SYSTEM] Server & Client initialized. Starting main loop.\n");
 	last_status_check_time = k_uptime_get_32();
 
 	while (1) {
+		poll_pair_console();
 
 		bool l_do_connect = false;
 		bt_addr_le_t l_addr;
@@ -2098,22 +2318,17 @@ int main(void)
 			}
 		}
 
-		if (!ems_test_done) {
-			bool tg_ready;
-			k_mutex_lock(&state_mutex, K_FOREVER);
-			tg_ready = is_connected_to_truegear;
-			k_mutex_unlock(&state_mutex);
-
-			if (tg_ready && (conn_arm_l != NULL || conn_arm_r != NULL)) {
-				ems_test_done = true;
-				send_test_ems();
-			}
-		}
+		/* No automatic EMS test at connection time. */
 
 		uint32_t current_ms = k_uptime_get_32();
 
 		if ((current_ms - last_status_check_time) >= STATUS_INTERVAL_MS) {
 			last_status_check_time = current_ms;
+			if (pins_ready || atomic_get(&discovery_mode)) {
+				if (!conn_suit) start_advertising_id(ID_SUIT);
+				if (!conn_arm_l) start_advertising_id(ID_ARML);
+				if (!conn_arm_r) start_advertising_id(ID_ARMR);
+			}
 			bool should_scan = false;
 
 			k_mutex_lock(&state_mutex, K_FOREVER);
