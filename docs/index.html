@@ -1,743 +1,120 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>TrueShifter - Web Installer</title>
-    <style>
-        body {
-            background-color: #121212;
-            color: #e0e0e0;
-            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: center;
-            min-height: 100vh;
-            margin: 0;
-            padding: 20px;
-            box-sizing: border-box;
-        }
-        .container {
-            background-color: #1e1e1e;
-            padding: 35px;
-            border-radius: 12px;
-            box-shadow: 0 10px 30px rgba(0,0,0,0.5);
-            text-align: center;
-            max-width: 600px;
-            width: 100%;
-            border: 1px solid #333;
-        }
-        h1 {
-            color: #ffffff;
-            margin-top: 0;
-            margin-bottom: 5px;
-        }
-        p.subtitle {
-            color: #aaaaaa;
-            margin-bottom: 25px;
-        }
-
-        .tabs {
-            display: flex;
-            gap: 10px;
-            margin-bottom: 25px;
-            border-bottom: 1px solid #333;
-            padding-bottom: 10px;
-        }
-        .tab-btn {
-            flex: 1;
-            padding: 12px;
-            background: #2a2a2a;
-            border: 1px solid #444;
-            color: #aaa;
-            border-radius: 8px;
-            font-weight: bold;
-            cursor: pointer;
-            transition: 0.2s;
-            font-size: 15px;
-        }
-        .tab-btn.active {
-            background: #03a9f4;
-            color: #fff;
-            border-color: #03a9f4;
-        }
-
-        select {
-            width: 100%;
-            padding: 12px;
-            border-radius: 8px;
-            background-color: #2a2a2a;
-            color: #fff;
-            border: 1px solid #444;
-            font-size: 16px;
-            margin-bottom: 15px;
-            outline: none;
-            cursor: pointer;
-        }
-        select:focus {
-            border-color: #03a9f4;
-        }
-
-        .board-card {
-            background: #2a2a2a;
-            padding: 20px;
-            border-radius: 8px;
-            border-top: 4px solid #03a9f4;
-            display: none;
-            flex-direction: column;
-            align-items: center;
-            animation: fadeIn 0.4s ease-in-out;
-        }
-        .board-card h3 {
-            margin-top: 0;
-            color: #fff;
-        }
-        .board-card .version {
-            color: #03a9f4;
-            font-weight: bold;
-            margin: 5px 0 15px 0;
-        }
-
-        .board-images {
-            display: flex;
-            gap: 15px;
-            justify-content: center;
-            margin-bottom: 20px;
-            width: 100%;
-        }
-        .board-images img {
-            max-width: 200px;
-            height: auto;
-            border-radius: 6px;
-            box-shadow: 0 4px 10px rgba(0,0,0,0.3);
-        }
-
-        .config-card {
-            background: #2a2a2a;
-            padding: 25px;
-            border-radius: 8px;
-            border-top: 4px solid #00e676;
-            display: flex;
-            flex-direction: column;
-            text-align: left;
-            animation: fadeIn 0.4s ease-in-out;
-        }
-        .btn-ble {
-            background: #00e676;
-            color: #121212;
-            border: none;
-            padding: 12px 20px;
-            font-size: 16px;
-            font-weight: bold;
-            border-radius: 8px;
-            cursor: pointer;
-            transition: 0.2s;
-            width: 100%;
-            margin-bottom: 20px;
-            box-sizing: border-box;
-        }
-        .btn-ble:hover {
-            background: #00c853;
-        }
-        .btn-ble:disabled {
-            background: #444;
-            color: #888;
-            cursor: not-allowed;
-        }
-
-        .device-info-bar {
-            background: #1a1a1a;
-            border: 1px solid #333;
-            border-radius: 6px;
-            padding: 10px 15px;
-            margin-bottom: 20px;
-            font-size: 13px;
-            color: #bbb;
-            display: flex;
-            justify-content: space-between;
-        }
-
-        .alert-box {
-            background: #332b00;
-            border: 1px solid #ffd600;
-            color: #ffd600;
-            border-radius: 6px;
-            padding: 12px;
-            font-size: 14px;
-            margin-bottom: 20px;
-            text-align: center;
-            display: none;
-        }
-
-        .control-group {
-            margin-bottom: 20px;
-        }
-        .control-header {
-            display: flex;
-            justify-content: space-between;
-            margin-bottom: 8px;
-            font-weight: bold;
-        }
-        .slider {
-            width: 100%;
-            -webkit-appearance: none;
-            height: 8px;
-            border-radius: 5px;
-            background: #444;
-            outline: none;
-            transition: 0.2s;
-        }
-        .slider::-webkit-slider-thumb {
-            -webkit-appearance: none;
-            width: 20px;
-            height: 20px;
-            border-radius: 50%;
-            background: #00e676;
-            cursor: pointer;
-        }
-
-        .switch-container {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            font-weight: bold;
-        }
-        .switch {
-            position: relative;
-            display: inline-block;
-            width: 50px;
-            height: 26px;
-        }
-        .switch input {
-            opacity: 0;
-            width: 0;
-            height: 0;
-        }
-        .slider-round {
-            position: absolute;
-            cursor: pointer;
-            top: 0;
-            left: 0;
-            right: 0;
-            bottom: 0;
-            background-color: #444;
-            transition: .3s;
-            border-radius: 34px;
-        }
-        .slider-round:before {
-            position: absolute;
-            content: "";
-            height: 18px;
-            width: 18px;
-            left: 4px;
-            bottom: 4px;
-            background-color: white;
-            transition: .3s;
-            border-radius: 50%;
-        }
-        input:checked + .slider-round {
-            background-color: #00e676;
-        }
-        input:checked + .slider-round:before {
-            transform: translateX(24px);
-        }
-
-        .advanced-panel {
-            background: #222;
-            border: 1px solid #333;
-            border-radius: 8px;
-            padding: 15px;
-            margin-bottom: 20px;
-        }
-        .advanced-panel summary {
-            cursor: pointer;
-            font-weight: bold;
-            color: #03a9f4;
-            outline: none;
-            user-select: none;
-        }
-
-        .status-msg {
-            text-align: center;
-            font-size: 14px;
-            margin-top: 15px;
-            font-weight: bold;
-        }
-
-        @keyframes fadeIn {
-            from { opacity: 0; transform: translateY(-10px); }
-            to { opacity: 1; transform: translateY(0); }
-        }
-    </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TrueShifter v3.1-paired | Installer</title>
+<meta name="description" content="Install the paired TrueShifter extension and bind each nRF52840 Nano to one headset and TrueGear vest.">
+<style>
+:root{color-scheme:dark;--bg:#0e151d;--surface:#18232e;--text:#f2f6fa;--muted:#a9bacb;--accent:#65d5bf;--line:#354656;--warning:#ffd383}
+*{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--text);font:16px/1.6 system-ui,sans-serif}
+main{width:min(920px,100% - 32px);margin:40px auto 64px}a{color:var(--accent)}
+h1{font-size:clamp(2rem,4vw,3rem);line-height:1.15;margin:0 0 12px}h2{font-size:1.4rem;margin:0 0 12px}p{margin:0 0 12px}
+.sub{color:var(--muted);max-width:70ch}.badge{display:inline-block;background:#243b39;color:var(--accent);border:1px solid #527b74;border-radius:20px;padding:4px 12px;font-size:.85rem;margin-bottom:12px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:24px;margin-top:20px}
+.notice{color:var(--warning);border-left:3px solid var(--warning);padding:10px 12px;background:#312b23;border-radius:5px}
+button,.button{font:inherit;font-weight:650;text-decoration:none;border:0;border-radius:8px;cursor:pointer;padding:11px 16px;display:inline-block;background:var(--accent);color:#08241e}
+button:disabled{opacity:.45;cursor:not-allowed}.secondary{background:#324455;color:var(--text)}.danger{background:#573e40;color:#ffd9d9}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid #fff;outline-offset:3px}
+.row{display:flex;flex-wrap:wrap;gap:10px;margin:12px 0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}
+label{display:block;color:var(--muted);font-weight:600}input{display:block;width:100%;margin-top:5px;padding:10px;font:inherit;font-family:monospace;background:#0e151d;border:1px solid var(--line);border-radius:8px;color:var(--text)}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:300px;overflow:auto;background:#0c141b;padding:12px;border-radius:8px;font-size:.85rem;line-height:1.5}
+small,.muted{color:var(--muted)}code{overflow-wrap:anywhere;color:#b9ede2;font-size:.9em}ol{padding-left:22px}li{margin:6px 0}footer{margin-top:28px;color:var(--muted);font-size:.9rem}
+</style>
 </head>
 <body>
-    <div class="container">
-        <h1>TrueShifter Installer</h1>
-        <p class="subtitle">Install firmware via USB or configure your device wirelessly.</p>
-
-        <div class="tabs">
-            <button class="tab-btn active" id="tabInstall" onclick="switchTab('install')">Installer (USB)</button>
-            <button class="tab-btn" id="tabConfig" onclick="switchTab('config')">Configuration (BLE)</button>
-        </div>
-
-        <div id="sectionInstall">
-            <select id="versionSelector" onchange="onVersionChange()">
-                <option value="v2">Firmware v2.1</option>
-                <option value="v3">Firmware v3.0 (nRF52840)</option>
-            </select>
-
-            <select id="boardSelector" onchange="onBoardChange()">
-                <option value="" disabled selected>-- Select your board model --</option>
-            </select>
-
-            <div id="dynamicCard" class="board-card">
-                <h3 id="cardTitle">Board Name</h3>
-                <div class="version" id="cardVersion">Firmware: v2.1.0</div>
-                <div class="board-images" id="cardImages"></div>
-                <div id="installerContainer" style="width: 100%;"></div>
-            </div>
-        </div>
-
-        <div id="sectionConfig" style="display: none;">
-            <button class="btn-ble" id="bleConnectBtn" onclick="toggleBleConnection()">Connect via Bluetooth</button>
-            <div class="status-msg" id="statusMsg" style="margin-bottom: 15px;"></div>
-
-            <div id="updateAlert" class="alert-box">
-                Firmware v2.0 detected. Please update to v2.1 via USB to enable settings.
-            </div>
-
-            <div class="config-card" id="configControls" style="display: none;">
-                <div class="device-info-bar">
-                    <span>Hardware: <strong id="infoHw">-</strong></span>
-                    <span>Firmware: <strong id="infoFw">-</strong></span>
-                </div>
-
-                <div class="control-group">
-                    <div class="control-header">
-                        <span>Vest Vibration Intensity <span style="font-size: 12px; color: #888; font-weight: normal;">(Default: 50%)</span></span>
-                        <span id="vestValDisplay">50%</span>
-                    </div>
-                    <input type="range" min="0" max="100" value="50" class="slider" id="vestSlider" oninput="updateVal('vest')">
-                </div>
-
-                <div id="v3Controls" style="display: none;">
-                    <div class="control-group switch-container">
-                        <span>Emulate TactSleeve</span>
-                        <label class="switch">
-                            <input type="checkbox" id="tactosyToggle" checked onchange="updateEmsVisibility()">
-                            <span class="slider-round"></span>
-                        </label>
-                    </div>
-
-                    <div id="emsSubControls">
-                        <div class="control-group">
-                            <div class="control-header">
-                                <span>EMS Intensity <span style="font-size: 12px; color: #888; font-weight: normal;">(Default: 30%)</span></span>
-                                <span id="emsValDisplay">30%</span>
-                            </div>
-                            <input type="range" min="0" max="100" value="30" class="slider" id="emsSlider" oninput="updateVal('ems')">
-                        </div>
-
-                        <div class="control-group">
-                            <div class="control-header">
-                                <span>EMS Activation Threshold <span style="font-size: 12px; color: #888; font-weight: normal;">(Default: 25%)</span></span>
-                                <span id="emsThrValDisplay">25%</span>
-                            </div>
-                            <input type="range" min="0" max="100" value="25" class="slider" id="emsThrSlider" oninput="updateVal('emsThr')">
-                        </div>
-
-                        <div class="control-group">
-                            <div class="control-header">
-                                <span>EMS Signal Mode <span style="font-size: 12px; color: #888; font-weight: normal;">(Default: SMART)</span></span>
-                            </div>
-                            <select id="aggModeSelect" style="margin-bottom: 0;" onchange="updateEmsVisibility()">
-                                <option value="2" selected>SMART (Adaptive)</option>
-                                <option value="1">MAX (Peak Motor)</option>
-                                <option value="0">AVG (AVG Motors)</option>
-                            </select>
-                        </div>
-
-                        <details class="advanced-panel" id="advancedPanel">
-                            <summary>Advanced EMS Settings</summary>
-                            <div style="margin-top: 15px;">
-                                <div class="control-group switch-container">
-                                    <span>Vibration Warm-up (Wake) <span style="font-size: 12px; color: #888; font-weight: normal;">(Default: Off)</span></span>
-                                    <label class="switch">
-                                        <input type="checkbox" id="wakeToggle">
-                                        <span class="slider-round"></span>
-                                    </label>
-                                </div>
-
-                                <div class="control-group switch-container">
-                                    <span>Peak Power Modulation <span style="font-size: 12px; color: #888; font-weight: normal;">(Default: On)</span></span>
-                                    <label class="switch">
-                                        <input type="checkbox" id="peakModToggle" checked>
-                                        <span class="slider-round"></span>
-                                    </label>
-                                </div>
-
-                                <div id="manualParamsGroup">
-                                    <div class="control-group">
-                                        <div class="control-header">
-                                            <span>Manual Pulse Type <span style="font-size: 12px; color: #888; font-weight: normal;">(Default: Fade)</span></span>
-                                        </div>
-                                        <select id="pulseTypeSelect" style="margin-bottom: 0;">
-                                            <option value="2" selected>Fade (Ramp)</option>
-                                            <option value="1">Const (Steady Buzz)</option>
-                                            <option value="0">Once (Sharp Hit)</option>
-                                        </select>
-                                    </div>
-
-                                    <div class="control-group">
-                                        <div class="control-header">
-                                            <span>Pulse Frequency Interval <span style="font-size: 12px; color: #888; font-weight: normal;">(Default: 2)</span></span>
-                                            <span id="intvValDisplay">2</span>
-                                        </div>
-                                        <input type="range" min="1" max="10" value="2" class="slider" id="intvSlider" oninput="updateVal('intv')">
-                                    </div>
-
-                                    <div class="control-group">
-                                        <div class="control-header">
-                                            <span>Pulse Duration <span style="font-size: 12px; color: #888; font-weight: normal;">(Default: 160 ms)</span></span>
-                                            <span id="durValDisplay">160 ms</span>
-                                        </div>
-                                        <input type="range" min="20" max="500" step="10" value="160" class="slider" id="durSlider" oninput="updateVal('dur')">
-                                    </div>
-                                </div>
-
-                                <div class="control-group">
-                                    <div class="control-header">
-                                        <span>Base Current Scale <span style="font-size: 12px; color: #888; font-weight: normal;">(Default: 200)</span></span>
-                                        <span id="bpowValDisplay">200</span>
-                                    </div>
-                                    <input type="range" min="100" max="1000" step="100" value="200" class="slider" id="bpowSlider" oninput="updateVal('bpow')">
-                                </div>
-
-                                <div style="margin-top: 20px; border-top: 1px solid #333; padding-top: 15px;">
-                                    <button class="btn-ble" style="background: #f44336; color: #fff; padding: 10px 15px; font-size: 13px; margin-bottom: 0;" onclick="resetBleBonds()">Unpair Device / Clear Bonds (0xA5)</button>
-                                </div>
-                            </div>
-                        </details>
-                    </div>
-                </div>
-
-                <button class="btn-ble" style="background:#03a9f4; color:#fff;" onclick="sendConfig()">Save to TrueShifter</button>
-            </div>
-        </div>
-    </div>
-
-    <script>
-        const firmwareData = {
-            v2: {
-                wroom:  { title: "ESP32 Classic (WROOM)", version: "2.1.0", manifest: "manifest_wroom.json",  images: ["assets/wroom.png"] },
-                wrover: { title: "ESP32 WROVER",          version: "2.1.0", manifest: "manifest_wrover.json", images: ["assets/wrover.png"] },
-                c3:     { title: "ESP32-C3",              version: "2.1.0", manifest: "manifest_c3.json",     images: ["assets/c3.png"] },
-                s3:     { title: "ESP32-S3",              version: "2.1.0", manifest: "manifest_s3.json",     images: ["assets/s3.png"] },
-                nrf52:  { title: "Pro Micro / nice!nano (nRF52840)", version: "2.1.0", isUf2: true, uf2Path: "firmware/nrf52/trueshifter_v2.1_nrf52840.uf2", images: ["assets/nrf52.png"] }
-            },
-            v3: {
-                nrf52:  { title: "Pro Micro / nice!nano (nRF52840)", version: "3.0.0", isUf2: true, uf2Path: "firmware/V3/nrf52/trueshifter_v3.0_nrf52840.uf2", images: ["assets/nrf52.png"] }
-            }
-        };
-
-        const versionSelector = document.getElementById('versionSelector');
-        const boardSelector = document.getElementById('boardSelector');
-        const card = document.getElementById('dynamicCard');
-        const cardTitle = document.getElementById('cardTitle');
-        const cardVersion = document.getElementById('cardVersion');
-        const cardImages = document.getElementById('cardImages');
-        const installerContainer = document.getElementById('installerContainer');
-
-        function populateBoards(version) {
-            boardSelector.innerHTML = '<option value="" disabled selected>-- Select your board model --</option>';
-            const targetGroup = firmwareData[version];
-            for (const key in targetGroup) {
-                const opt = document.createElement('option');
-                opt.value = key;
-                opt.textContent = targetGroup[key].title;
-                boardSelector.appendChild(opt);
-            }
-            card.style.display = 'none';
-        }
-
-        function onVersionChange() {
-            populateBoards(versionSelector.value);
-        }
-
-        function onBoardChange() {
-            const ver = versionSelector.value;
-            const board = boardSelector.value;
-            const data = firmwareData[ver][board];
-
-            if (data) {
-                cardTitle.textContent = data.title;
-                cardVersion.textContent = "Firmware: v" + data.version;
-                cardImages.innerHTML = '';
-                data.images.forEach(imgSrc => {
-                    const img = document.createElement('img');
-                    img.src = imgSrc;
-                    img.alt = data.title;
-                    cardImages.appendChild(img);
-                });
-
-                if (data.isUf2) {
-                    installerContainer.innerHTML = `
-                        <a href="${data.uf2Path}" class="btn-ble" style="text-decoration:none; display:inline-block; background:#03a9f4; color:#fff; text-align:center; box-sizing:border-box; margin-top:10px;" download>Download .UF2 Firmware</a>
-                        <div style="font-size:13px; color:#bbb; margin-top:15px; text-align:left; line-height:1.6; background:#1a1a1a; padding:15px; border-radius:8px; border:1px solid #333;">
-                            <strong style="color:#03a9f4;">UF2 Flashing Guide:</strong><br>
-                            1. Double-click the <strong>RESET</strong> button on your board (it will mount as a USB storage drive).<br>
-                            2. Drag & drop the downloaded <code>.uf2</code> file onto the drive.<br>
-                            3. The board will flash and reboot automatically.
-                        </div>
-                    `;
-                } else {
-                    installerContainer.innerHTML = `<esp-web-install-button manifest="${data.manifest}"></esp-web-install-button>`;
-                }
-
-                card.style.display = 'flex';
-            }
-        }
-
-        function switchTab(tab) {
-            const secInstall = document.getElementById('sectionInstall');
-            const secConfig = document.getElementById('sectionConfig');
-            const tabInstall = document.getElementById('tabInstall');
-            const tabConfig = document.getElementById('tabConfig');
-
-            if (secInstall) secInstall.style.display = (tab === 'install') ? 'block' : 'none';
-            if (secConfig)  secConfig.style.display  = (tab === 'config')  ? 'block' : 'none';
-            if (tabInstall) tabInstall.className = 'tab-btn ' + (tab === 'install' ? 'active' : '');
-            if (tabConfig)  tabConfig.className  = 'tab-btn ' + (tab === 'config' ? 'active' : '');
-        }
-
-        function updateEmsVisibility() {
-            const tactosyEnabled = document.getElementById('tactosyToggle').checked;
-            const emsSubControls = document.getElementById('emsSubControls');
-            if (emsSubControls) {
-                emsSubControls.style.display = tactosyEnabled ? 'block' : 'none';
-            }
-
-            const aggMode = document.getElementById('aggModeSelect').value;
-            const manualGroup = document.getElementById('manualParamsGroup');
-            if (manualGroup) {
-                manualGroup.style.display = (aggMode === "2") ? 'none' : 'block';
-            }
-        }
-
-        populateBoards('v2');
-        updateEmsVisibility();
-
-        const SERVICE_UUID = "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
-        const CONFIG_CHAR_UUID = "6e4000fe-b5a3-f393-e0a9-e50e24dcca9e";
-        const DEV_INFO_SERVICE_UUID = "0000180a-0000-1000-8000-00805f9b34fb";
-        const FW_REV_CHAR_UUID = "00002a26-0000-1000-8000-00805f9b34fb";
-        const HW_REV_CHAR_UUID = "00002a27-0000-1000-8000-00805f9b34fb";
-
-        let bleDevice = null;
-        let configCharacteristic = null;
-
-        function updateVal(type) {
-            if (type === 'vest')   document.getElementById('vestValDisplay').textContent = document.getElementById('vestSlider').value + "%";
-            if (type === 'ems')    document.getElementById('emsValDisplay').textContent = document.getElementById('emsSlider').value + "%";
-            if (type === 'emsThr') document.getElementById('emsThrValDisplay').textContent = document.getElementById('emsThrSlider').value + "%";
-            if (type === 'intv')   document.getElementById('intvValDisplay').textContent = document.getElementById('intvSlider').value;
-            if (type === 'dur')    document.getElementById('durValDisplay').textContent = document.getElementById('durSlider').value + " ms";
-            if (type === 'bpow')   document.getElementById('bpowValDisplay').textContent = document.getElementById('bpowSlider').value;
-        }
-
-        async function toggleBleConnection() {
-            if (bleDevice && bleDevice.gatt.connected) {
-                bleDevice.gatt.disconnect();
-                return;
-            }
-
-            const status = document.getElementById('statusMsg');
-
-            try {
-                if (!navigator.bluetooth) {
-                    alert("Web Bluetooth is not supported in this browser. Please use Chrome, Edge, or Bluefy on iOS.");
-                    return;
-                }
-
-                status.textContent = "Connecting...";
-                status.style.color = "#aaa";
-
-                bleDevice = await navigator.bluetooth.requestDevice({
-                    filters: [{ namePrefix: "TactSuit" }],
-                    optionalServices: [SERVICE_UUID, 'device_information']
-                });
-
-                bleDevice.addEventListener('gattserverdisconnected', onDisconnected);
-
-                const server = await bleDevice.gatt.connect();
-
-                let detectedFw = "Unknown";
-                let detectedHw = "Unknown";
-
-                try {
-                    const infoService = await server.getPrimaryService('device_information');
-                    const fwChar = await infoService.getCharacteristic('firmware_revision_string');
-                    const hwChar = await infoService.getCharacteristic('hardware_revision_string');
-                    const dec = new TextDecoder();
-
-                    detectedFw = dec.decode(await fwChar.readValue()).replace(/\0/g, '').trim();
-                    detectedHw = dec.decode(await hwChar.readValue()).replace(/\0/g, '').trim();
-                } catch (e) {
-                    console.log("Device Info read bypass:", e);
-                }
-
-                document.getElementById('infoFw').textContent = detectedFw;
-                document.getElementById('infoHw').textContent = detectedHw;
-
-                if (detectedFw === "2.0.0" || detectedFw.startsWith("2.0")) {
-                    document.getElementById('updateAlert').style.display = "block";
-                    document.getElementById('configControls').style.display = "none";
-                    document.getElementById('bleConnectBtn').textContent = "Disconnect";
-                    document.getElementById('bleConnectBtn').style.background = "#f44336";
-                    status.textContent = "";
-                    return;
-                } else {
-                    document.getElementById('updateAlert').style.display = "none";
-                }
-
-                if (detectedFw.startsWith("2.")) {
-                    document.getElementById('v3Controls').style.display = "none";
-                } else {
-                    document.getElementById('v3Controls').style.display = "block";
-                }
-
-                const service = await server.getPrimaryService(SERVICE_UUID);
-                configCharacteristic = await service.getCharacteristic(CONFIG_CHAR_UUID);
-
-                const val = await configCharacteristic.readValue();
-                if (val.byteLength >= 1) {
-                    document.getElementById('vestSlider').value = val.getUint8(0);
-                    updateVal('vest');
-                }
-                if (val.byteLength >= 2) {
-                    document.getElementById('emsSlider').value = val.getUint8(1);
-                    updateVal('ems');
-                }
-                if (val.byteLength >= 3) {
-                    document.getElementById('emsThrSlider').value = val.getUint8(2);
-                    updateVal('emsThr');
-                }
-                if (val.byteLength >= 4) {
-                    document.getElementById('tactosyToggle').checked = (val.getUint8(3) !== 0);
-                }
-                if (val.byteLength >= 5) {
-                    document.getElementById('aggModeSelect').value = val.getUint8(4);
-                }
-                if (val.byteLength >= 6) {
-                    document.getElementById('pulseTypeSelect').value = val.getUint8(5);
-                }
-                if (val.byteLength >= 7) {
-                    document.getElementById('intvSlider').value = val.getUint8(6);
-                    updateVal('intv');
-                }
-                if (val.byteLength >= 8) {
-                    document.getElementById('durSlider').value = val.getUint8(7) * 10;
-                    updateVal('dur');
-                }
-                if (val.byteLength >= 9) {
-                    document.getElementById('bpowSlider').value = val.getUint8(8) * 100;
-                    updateVal('bpow');
-                }
-                if (val.byteLength >= 10) {
-                    document.getElementById('peakModToggle').checked = (val.getUint8(9) !== 0);
-                }
-                if (val.byteLength >= 11) {
-                    document.getElementById('wakeToggle').checked = (val.getUint8(10) !== 0);
-                }
-
-                updateEmsVisibility();
-
-                document.getElementById('bleConnectBtn').textContent = "Disconnect";
-                document.getElementById('bleConnectBtn').style.background = "#f44336";
-                document.getElementById('configControls').style.display = "flex";
-                status.textContent = "Connected, settings loaded.";
-                status.style.color = "#00e676";
-
-            } catch (err) {
-                console.error(err);
-                status.textContent = "Error: " + err.message;
-                status.style.color = "#f44336";
-            }
-        }
-
-        function onDisconnected() {
-            document.getElementById('bleConnectBtn').textContent = "Connect via Bluetooth";
-            document.getElementById('bleConnectBtn').style.background = "#00e676";
-            document.getElementById('configControls').style.display = "none";
-            document.getElementById('updateAlert').style.display = "none";
-            document.getElementById('statusMsg').textContent = "Disconnected.";
-            document.getElementById('statusMsg').style.color = "#aaa";
-            configCharacteristic = null;
-        }
-
-        async function sendConfig(resetSlotCode = 0) {
-            if (!configCharacteristic) return;
-
-            const vestVal = parseInt(document.getElementById('vestSlider').value);
-            const detectedFw = document.getElementById('infoFw').textContent;
-
-            let payload;
-            if (detectedFw.startsWith("2.")) {
-                payload = new Uint8Array([vestVal]);
-            } else {
-                const emsVal = parseInt(document.getElementById('emsSlider').value);
-                const emsThr = parseInt(document.getElementById('emsThrSlider').value);
-                const tactosy = document.getElementById('tactosyToggle').checked ? 1 : 0;
-                const aggMode = parseInt(document.getElementById('aggModeSelect').value);
-                const pulseType = parseInt(document.getElementById('pulseTypeSelect').value);
-                const intv = parseInt(document.getElementById('intvSlider').value);
-                const dur = Math.round(parseInt(document.getElementById('durSlider').value) / 10);
-                const bpow = Math.round(parseInt(document.getElementById('bpowSlider').value) / 100);
-                const pmod = document.getElementById('peakModToggle').checked ? 1 : 0;
-                const wake = document.getElementById('wakeToggle').checked ? 1 : 0;
-
-                payload = new Uint8Array([
-                    vestVal,
-                    emsVal,
-                    emsThr,
-                    tactosy,
-                    aggMode,
-                    pulseType,
-                    intv,
-                    dur,
-                    bpow,
-                    pmod,
-                    wake,
-                    resetSlotCode
-                ]);
-            }
-
-            try {
-                if (configCharacteristic.writeValueWithoutResponse) {
-                    await configCharacteristic.writeValueWithoutResponse(payload);
-                } else {
-                    await configCharacteristic.writeValue(payload);
-                }
-                document.getElementById('statusMsg').textContent = resetSlotCode === 0xA5 ? "Unpair command sent (0xA5)!" : "Saved to TrueShifter";
-                document.getElementById('statusMsg').style.color = "#00e676";
-                setTimeout(() => {
-                    if (bleDevice && bleDevice.gatt.connected) document.getElementById('statusMsg').textContent = "";
-                }, 2000);
-            } catch (err) {
-                console.error(err);
-                document.getElementById('statusMsg').textContent = "Error saving settings";
-                document.getElementById('statusMsg').style.color = "#f44336";
-            }
-        }
-
-        function resetBleBonds() {
-            if (confirm("Send 0xA5 command to clear BLE bonds and unpair on nRF52840?")) {
-                sendConfig(0xA5);
-            }
-        }
-    </script>
-
-    <script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+<main>
+<header>
+<span class="badge">v3.1-paired · nRF52840 · experimental</span>
+<h1>TrueShifter paired installer</h1>
+<p class="sub">An extension of <a href="https://github.com/Pawel11223/TrueShifter">Pawel11223/TrueShifter</a>. Permanently assign one Quest headset and one TrueGear vest to each Nano. Run the same firmware on both independent setups.</p>
+<p class="notice">Bench test only until hardware interoperability is verified. Keep EMS electrodes disconnected during commissioning and testing. Pairing mode never connects to a vest or forwards game commands.</p>
+</header>
+<section class="card">
+<h2>1. Install the paired firmware</h2>
+<p>For the Pro Micro / nice!nano-compatible nRF52840 target with the supported UF2 bootloader.</p>
+<a class="button" id="download" href="firmware/V3/nrf52/trueshifter_v3.1-paired_nrf52840.uf2" download>Download v3.1-paired UF2</a>
+<p class="muted"><small>523,776 bytes · SHA-256 <code>b2676252233e0f3ff450c0a6843f982202ecfc795c33ed3e646314bffd38d96b</code></small></p>
+<ol><li>Disconnect the vest and optional sleeves. Connect the Nano over USB.</li><li>Enter the supported UF2 bootloader (typically double-tap reset). On the USB mass-storage drive, copy the downloaded UF2 file.</li><li>Wait for the board to reboot. Do not use an ESP32 firmware or a different board target.</li></ol>
+</section>
+<section class="card">
+<h2>2. USB commissioning</h2>
+<p>Set up each Nano with the other set switched off. The USB console controls enrollment; regular desktop Web Bluetooth configuration is deliberately not offered because the saved headset is the only permitted game client.</p>
+<div class="row"><button id="connect">Connect USB serial</button><button id="disconnect" class="secondary" disabled>Disconnect</button><button id="status" class="secondary" disabled>Read status</button><button id="discover" class="secondary" disabled>Start enrollment</button></div>
+<p id="serial-status" role="status" aria-live="polite" class="muted">Not connected.</p>
+<p>In enrollment, pair the intended headset using ordinary Bluetooth pairing (including the optional sleeve identities if needed). Read the vest candidate and headset identity in the USB log. A rotating private address is not a stable identity; do not guess.</p>
+<form id="pair-form">
+<div class="grid">
+<label>TrueGear vest identity<input id="vest" autocomplete="off" spellcheck="false" maxlength="19" placeholder="P:AA:BB:CC:DD:EE:FF" required></label>
+<label>Quest identity<input id="quest" autocomplete="off" spellcheck="false" maxlength="19" placeholder="R:C2:11:22:33:44:55" required></label>
+</div>
+<small>Use P: for public and R: for static random identity; not the temporary address shown for an unresolved private peer. The examples are fictional.</small>
+<div class="row"><button id="pair" type="submit" disabled>Save this pair and restart Nano</button><button id="clear" class="danger" type="button" disabled>Clear pairing intentionally</button></div>
+</form>
+<p>After saving, the board restarts. Reconnect USB and click Read status to confirm the saved identities. Repeat on the other Nano with its own vest and headset. Ordinary reboots keep the saved pair.</p>
+<pre id="log" aria-label="USB console output">USB console log will appear here.</pre>
+<p class="muted">If Web Serial is unavailable, use Chrome or Edge on HTTPS/localhost, or a standard USB serial terminal. The commands are <code>help</code>, <code>discover</code>, <code>status</code>, <code>pair &lt;vest&gt; &lt;headset&gt;</code> and <code>clear-pair</code>. No private addresses are sent to any server.</p>
+</section>
+<footer>Unofficial community extension. <a href="https://github.com/Slinghorse-Ship/bhts">Source</a> · <a href="https://github.com/Pawel11223/TrueShifter">Original TrueShifter</a> · <a href="https://github.com/senseshift/">SenseShift</a>. GPL-3.0. Hardware validation pending.</footer>
+</main>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+let port=null,reader=null,readTask=null,closing=false;
+const serialAvailable=!!navigator.serial;
+function report(text){$("serial-status").textContent=text;}
+function log(text){const el=$("log"); if(el.textContent==="USB console log will appear here.")el.textContent="";
+el.textContent=(el.textContent+text).slice(-18000);el.scrollTop=el.scrollHeight;}
+function controls(connected){$("connect").disabled=connected||!serialAvailable;for(const id of ["disconnect","status","discover","pair","clear"])$(id).disabled=!connected;}
+function parseIdentity(raw){
+ const s=raw.trim().toUpperCase();
+ if(!/^[PR]:(?:[0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(s))return null;
+ const n=s.slice(2).split(":").map(x=>parseInt(x,16));
+ if(n.every(v=>v===0)||n.every(v=>v===255))return null;
+ if(s[0]==="R"&&((n[0]&192)!==192||((n[0]&63)===0&&n.slice(1).every(v=>v===0))||((n[0]&63)===63&&n.slice(1).every(v=>v===255))))return null;
+ return s;
+}
+async function send(command){
+ if(!port||!port.writable||closing){report("Connect the Nano first.");return false;}
+ let writer;
+ try{writer=port.writable.getWriter();await writer.write(new TextEncoder().encode(command+"\r\n"));log("\n> "+command+"\n");return true;}
+ catch(e){report("USB write failed: "+e.message);return false;}
+ finally{if(writer)writer.releaseLock();}
+}
+async function reading(){
+ const decoder=new TextDecoder();
+ try{reader=port.readable.getReader();while(!closing){const {value,done}=await reader.read();if(done)break;if(value)log(decoder.decode(value,{stream:true}));}}
+ catch(e){if(!closing)report("USB connection ended: "+e.message);}
+ finally{if(reader){reader.releaseLock();reader=null;}if(!closing)setTimeout(()=>disconnect(),0);}
+}
+async function connect(){
+ if(!serialAvailable||port)return;
+ $("connect").disabled=true;
+ try{port=await navigator.serial.requestPort({filters:[{usbVendorId:0x2fe3,usbProductId:0x0100}]});await port.open({baudRate:115200});closing=false;controls(true);report("Connected. Read status or start enrollment.");readTask=reading();await send("status");}
+ catch(e){if(port){try{await port.close();}catch{}port=null;}controls(false);report("USB connection unavailable: "+e.message);}
+}
+async function disconnect(){
+ if(!port)return;closing=true;controls(false);if(reader){try{await reader.cancel();}catch{}}
+ if(readTask){try{await readTask;}catch{}readTask=null;}
+ try{await port.close();}catch{}port=null;closing=false;controls(false);report("Disconnected. Reconnect after the Nano restarts.");
+}
+$("connect").addEventListener("click",connect);
+$("disconnect").addEventListener("click",disconnect);
+$("status").addEventListener("click",()=>send("status"));
+$("discover").addEventListener("click",()=>send("discover"));
+$("pair-form").addEventListener("submit",async e=>{
+ e.preventDefault();const vest=parseIdentity($("vest").value),quest=parseIdentity($("quest").value);
+ if(!vest||!quest||vest===quest){report("Enter two different, stable BLE identities.");return;}
+ if(!confirm("Save exactly these two identities and restart the selected Nano?\nVest: "+vest+"\nQuest: "+quest))return;
+ if(await send("pair "+vest+" "+quest)){report("Pair command sent. Wait for the Nano's confirmation and reboot, then read status.");}
+});
+$("clear").addEventListener("click",async()=>{
+ if(!confirm("Power off the vest and disconnect the headset(s) first. Clear this Nano's saved pair and old bonds?"))return;
+ if(await send("clear-pair"))report("Clear command sent. Wait for the Nano's confirmation and reboot.");
+});
+if(serialAvailable)navigator.serial.addEventListener("disconnect",event=>{if(port&&event.target===port)disconnect();});
+else report("Web Serial is not supported in this browser. Download the UF2 and use a USB serial terminal.");
+controls(false);
+</script>
 </body>
 </html>

@@ -1,49 +1,41 @@
-[![Discord](https://img.shields.io/discord/1495376023070441482?style=for-the-badge&logo=discord)](https://discord.com/invite/kvVzu2A9MP) &nbsp;&nbsp;&nbsp;&nbsp;
-[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-support%20for%20more%20projects-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/weavr)
+# TrueShifter v3.1-paired
 
+**An extension of [Pawel11223/TrueShifter](https://github.com/Pawel11223/TrueShifter) for permanently assigning each TrueGear vest to one VR headset via its own nRF52840 Nano board.**
 
+TrueShifter is a community-developed BLE bridge that translates selected bHaptics TactSuit X40 commands to TrueGear. This fork focuses on keeping two or more independent VR setups separate instead of connecting to the first nearby vest.
 
-# TrueShifter V3
+```text
+Quest A  <->  Nano A  <->  TrueGear A
+Quest B  <->  Nano B  <->  TrueGear B
+```
 
-TrueShifter is an open-source hardware bridge that translates bHaptics BLE protocols into TrueGear protocols in real time. By utilizing a **single microcontroller** acting concurrently as both a BLE Peripheral and BLE Central, it allows TrueGear haptic vests to be recognized natively as a TactSuit X40.
+## What's new in v3.1-paired
 
-This enables native haptic feedback without requiring background services, driver installations, or game modifications on your PC or headset.
+- Each Nano stores the specific BLE identity addresses of its own headset **and** vest in local flash.
+- Each Nano has separate persistent local Bluetooth identities for the virtual X40 vest and the optional left/right sleeves.
+- One-time USB enrollment is explicit: no automatic pairing with the nearest device, no output during setup, and no changing the assigned peers via BLE.
+- Reconnects and ordinary reboots use the saved identities. Another headset or vest is rejected, not substituted.
+- Vest operation is independent of the optional sleeves. The inherited game-controlled EMS mapping is not retuned; the unsolicited connection-time EMS test is removed.
+- The same firmware is used on both Nano boards. Their individual assignments are saved locally, not compiled with private device addresses.
 
-## Supported Platforms
+## Download and setup
 
-* **Meta Quest Standalone** 
-* **Pico Standalone** 
-* **PCVR** (via bHaptics Player on Windows)
-* **Mobile** (bHaptics Player for Android / iOS)
+**[Download v3.1-paired UF2 (nRF52840)](docs/firmware/V3/nrf52/trueshifter_v3.1-paired_nrf52840.uf2)**
 
-## Web Installer
+- Target: Pro Micro / nice!nano compatible nRF52840 with the supported UF2 bootloader.
+- Use the [Web Installer source](docs/index.html) for the firmware download and USB commissioning interface. When GitHub Pages is enabled for this fork's `docs` folder, the same interface is hosted there.
+- See [detailed setup and build instructions](source/V3/NRF52/README.md) for using USB enrollment, identifying stable BLE peer addresses, verifying the pairing and resetting it intentionally.
 
-You can flash the pre-compiled firmware directly to your ESP32/nRF52 board using a Chromium-based browser (Chrome, Edge). No drivers, IDE installation, or coding required. Simply select your board model and click install.
+The paired firmware is experimental. It was successfully built with nRF Connect SDK v3.4.1 / Zephyr 4.4.2, and the host-side pairing policy tests passed. Real two-headset and vest interoperability, including private-address resolution and simultaneous reconnects, still requires a bench test. It is not a complete or certified implementation of all bHaptics X40 behavior. Leave EMS electrodes disconnected during commissioning and verification. Do not use unverified configurations on a person.
 
-**[Launch TrueShifter Web Installer](https://pawel11223.github.io/TrueShifter/)**
+## Scope of X40 emulation
 
-## Hardware Requirements
+The inherited bridge parses the 40 motor positions, but currently uses a shared maximum intensity for active motors in its TrueGear output. It does not claim per-motor intensity fidelity, full bHaptics Player settings, independent sleeve battery reporting, device-side Audio-to-Haptics, or X40 firmware updating. See the [SenseShift motor decoder](https://github.com/senseshift/senseshift-firmware/blob/fca2e5e6dfcb38a6103161f488f718262f49efee/lib/bhaptics/senseshift/bh/encoding.hpp) for the open-source protocol reference. Those differences and hardware validation are separate from the fixed-pairing feature.
 
-* **1x ESP32/nRF52 Microcontroller** (See compatibility below)
-* A standard USB cable & 5V power source (e.g., a PC USB port, phone charger, etc.)
+## Credits and license
 
-|             | Info:                           | List of supported boards:                | Work with:              |
-|-------------|---------------------------------|------------------------------------------|-------------------------|
-| V2.1        | Vest emulation                  | ESP32 Classic <br> ESP32 C3 <br> ESP32 S3 <br> nRF52840 | android <br> quest/pico <br> PCVR |
-| V3          | Vest emulation <br> EMS arm bands emulation  | nRF52840                                 | android <br> quest/pico* <br> PCVR                   |
-| unsupported |                                 | ESP8266 <br> ESP32 S2                         |                         |
+This fork extends **[Pawel11223's original TrueShifter](https://github.com/Pawel11223/TrueShifter)**. The underlying bridge is based on the reverse-engineering work of the **[SenseShift](https://github.com/senseshift/)** project.
 
-*There might be some problems when pairing tactos. if one of the tactos fails to pair, disconnect and reconnect the board, then try again.
-## Acknowledgments
+Original project: [repository and documentation](https://github.com/Pawel11223/TrueShifter) · [Discord](https://discord.com/invite/kvVzu2A9MP) · [Support the original author](https://buymeacoffee.com/weavr).
 
-This project relies heavily on the incredible reverse-engineering work done by the **[SenseShift](https://github.com/senseshift/)** project.
-
-### Disclaimer
-
-TrueShifter is an independent, community-driven open-source project. It is not affiliated with, endorsed by, certified by, or in any way officially connected with bHaptics, TrueGear, Meta, or Pico.
-
-All product names, logos, brands, trademarks, and registered trademarks mentioned in this project are the property of their respective owners. Their use in this repository is strictly for identification and educational purposes (interoperability) and does not imply any association.
-
-### License
-
-This project is licensed under the [GPL-3.0 License](https://www.gnu.org/licenses/gpl-3.0.en.html), in accordance with the licensing terms of the original SenseShift project.
+This independent community project is not affiliated with, endorsed by, certified by, or officially connected with bHaptics, TrueGear, Meta or Pico. Trademarks belong to their respective owners. Licensed under [GPL-3.0](LICENSE).

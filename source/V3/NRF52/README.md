@@ -1,4 +1,4 @@
-# TrueShifter V3 (nRF)
+# TrueShifter v3.1-paired (nRF52840)
 
 nRF Connect SDK / Zephyr firmware for TrueShifter.
 
@@ -91,8 +91,8 @@ cc -std=c11 -Wall -Wextra -Werror -pedantic tests/pairing_policy_test.c -o /tmp/
 
 The nRF Connect SDK v3.4.1 / Zephyr 4.4.2 firmware build succeeded on
 2026-12-29 for `promicro_nrf52840/nrf52840/uf2`. Linked application: FLASH
-261,848 bytes, RAM 69,832 bytes; UF2 523,776 bytes, family 0xADA52840,
-SHA-256 `ad554317d2c11690e9df29065742a7369f6aeaa2d5309d8036114b1c1828a62a`.
+261,844 bytes, RAM 69,832 bytes; UF2 523,776 bytes, family 0xADA52840,
+SHA-256 `b2676252233e0f3ff450c0a6843f982202ecfc795c33ed3e646314bffd38d96b`.
 The UF2 block layout was checked against the upstream UF2 (same start address
 0x1000 and family). The physical two-set test is still required. Do not treat
 a successful build as device validation. First verify
@@ -108,4 +108,6 @@ only on the bench, with EMS electrodes disconnected:
 - reject unresolved/private or unknown devices without ever taking the first
   available vest. Verify native Quest compatibility with actual OS bonds.
 
-No prebuilt UF2 in the original repository is changed by this branch.
+The USB installer command flow and exact UF2 were also checked using a mocked Web Serial interface (`node source/V3/NRF52/tests/web_installer_test.mjs` from the repository root). A real browser-to-board serial test remains outstanding.
+
+The current paired UF2 is [available here](../../../docs/firmware/V3/nrf52/trueshifter_v3.1-paired_nrf52840.uf2). The upstream original UF2 is unchanged.

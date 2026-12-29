@@ -24,7 +24,7 @@
  * Version / hardware
  * ========================================================================== */
 
-#define TRUESHIFTER_VERSION  "3.2.1-pinned"
+#define TRUESHIFTER_VERSION  "3.1-paired"
 #define TRUESHIFTER_HARDWARE "nRF52840"
 
 #define ID_SUIT  0
