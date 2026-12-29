@@ -39,8 +39,8 @@ small,.muted{color:var(--muted)}code{overflow-wrap:anywhere;color:#b9ede2;font-s
 </section>
 <section class="card">
 <h2>2. USB commissioning</h2>
-<p>Set up each Nano with the other set switched off. The USB console controls enrollment; regular desktop Web Bluetooth configuration is deliberately not offered because the saved headset is the only permitted game client.</p>
-<div class="row"><button id="connect">Connect USB serial</button><button id="disconnect" class="secondary" disabled>Disconnect</button><button id="status" class="secondary" disabled>Read status</button><button id="discover" class="secondary" disabled>Start enrollment</button></div>
+<p>Set up each Nano with the other set switched off. The USB console controls enrollment; the saved headset is the only permitted game client. With the development firmware, use the separate BLE configuration role below from another PC.</p>
+<div class="row"><button id="connect">Connect USB serial</button><button id="disconnect" class="secondary" disabled>Disconnect</button><button id="status" class="secondary" disabled>Read status</button><button id="discover" class="secondary" disabled>Start enrollment</button><button id="usb-admin-key" class="secondary" disabled>Get admin code</button></div>
 <p id="serial-status" role="status" aria-live="polite" class="muted">Not connected.</p>
 <p>In enrollment, pair the intended headset using ordinary Bluetooth pairing (including the optional sleeve identities if needed). Read the vest candidate and headset identity in the USB log. A rotating private address is not a stable identity; do not guess.</p>
 <form id="pair-form">
@@ -53,7 +53,26 @@ small,.muted{color:var(--muted)}code{overflow-wrap:anywhere;color:#b9ede2;font-s
 </form>
 <p>After saving, the board restarts. Reconnect USB and click Read status to confirm the saved identities. Repeat on the other Nano with its own vest and headset. Ordinary reboots keep the saved pair.</p>
 <pre id="log" aria-label="USB console output">USB console log will appear here.</pre>
-<p class="muted">If Web Serial is unavailable, use Chrome or Edge on HTTPS/localhost, or a standard USB serial terminal. The commands are <code>help</code>, <code>discover</code>, <code>status</code>, <code>pair &lt;vest&gt; &lt;headset&gt;</code> and <code>clear-pair</code>. No private addresses are sent to any server.</p>
+<p class="muted">If Web Serial is unavailable, use Chrome or Edge on HTTPS/localhost, or a standard USB serial terminal. The commands are <code>help</code>, <code>admin-key</code> (development build only), <code>discover</code>, <code>status</code>, <code>pair &lt;vest&gt; &lt;headset&gt;</code> and <code>clear-pair</code>. No private addresses are sent to any server.</p>
+</section>
+<section class="card" id="ble-admin">
+<h2>3. Configuration (BLE)</h2>
+<p>Developer preview: a separate Nano management identity, not an X40 game connection. Configure your Nano from another Bluetooth-capable PC using Chrome or Edge. It cannot send game or electrical stimulation commands.</p>
+<p><a class="button secondary" href="firmware/V3/nrf52/trueshifter_v3.1-paired-x40-dev2_nrf52840.uf2" download>Download X40 development UF2 with BLE configuration</a></p>
+<p class="notice">Development firmware has been compiled but not tested on a physical Nano. Keep the v3.1-paired UF2 above as the previous build. For commissioning, keep the vest unoccupied and EMS electrodes disconnected.</p>
+<ol><li>On the first USB connection with the development firmware, click Get admin code above to generate or retrieve the Nano's private management code. Keep the code private; do not post it online.</li><li>On this or another PC, enter the code below. Select the corresponding TS Admin device (its name is printed in the USB console).</li><li>Connect and authenticate, then read status or manage the vest vibration scale and pairing. This does not change the Quest game connection unless you explicitly change pairing.</li></ol>
+<label>Private admin code (32 hexadecimal characters)<input type="password" id="admin-key-input" maxlength="32" autocomplete="off" spellcheck="false" placeholder="Enter your Nano admin code"></label>
+<div class="row"><button id="admin-connect">Connect via Bluetooth</button><button id="admin-disconnect" class="secondary" disabled>Disconnect admin</button><button id="admin-status" class="secondary" disabled>Read status</button></div>
+<p id="admin-message" role="status" aria-live="polite" class="muted">Admin not connected.</p>
+<pre id="admin-state" aria-label="Nano status">No Nano status loaded.</pre>
+<form id="admin-vibration-form"><label>Vest vibration scale (0–100)<input id="admin-vibration" type="number" min="0" max="100" step="1" value="50" required></label><div class="row"><button id="admin-vibration-save" disabled>Save vibration scale</button></div></form>
+<p>Pairing must be changed deliberately. Before clearing, disconnect the headset(s) and switch off the vest. The Nano rejects clearing a live game link. The local admin code is retained.</p>
+<div class="row"><button id="admin-discover" class="secondary" disabled>Start enrollment</button><button id="admin-read-candidates" class="secondary" disabled>Read observed identities</button></div>
+<pre id="admin-candidates">No candidates read yet.</pre>
+<form id="admin-pair-form"><div class="grid"><label>TrueGear vest identity<input id="admin-vest" maxlength="19" autocomplete="off" spellcheck="false" placeholder="P:AA:BB:CC:DD:EE:FF" required></label><label>Quest identity<input id="admin-quest" maxlength="19" autocomplete="off" spellcheck="false" placeholder="R:C2:11:22:33:44:55" required></label></div>
+<small>Only explicitly selected, stable peer identities are accepted. Observed candidates are not automatically saved.</small>
+<div class="row"><button id="admin-pair" disabled>Save pair and restart</button><button id="admin-clear" class="danger" type="button" disabled>Clear pairing intentionally</button></div></form>
+<p class="muted">Bluetooth pairing provides link encryption; authorization additionally uses a fresh HMAC challenge and your private admin code. No code or device addresses are sent to a web server. This is experimental and not a security certification.</p>
 </section>
 <footer>Unofficial community extension. <a href="https://github.com/Slinghorse-Ship/bhts">Source</a> · <a href="https://github.com/Pawel11223/TrueShifter">Original TrueShifter</a> · <a href="https://github.com/senseshift/">SenseShift</a>. GPL-3.0. Hardware validation pending.</footer>
 </main>
@@ -65,7 +84,7 @@ const serialAvailable=!!navigator.serial;
 function report(text){$("serial-status").textContent=text;}
 function log(text){const el=$("log"); if(el.textContent==="USB console log will appear here.")el.textContent="";
 el.textContent=(el.textContent+text).slice(-18000);el.scrollTop=el.scrollHeight;}
-function controls(connected){$("connect").disabled=connected||!serialAvailable;for(const id of ["disconnect","status","discover","pair","clear"])$(id).disabled=!connected;}
+function controls(connected){$("connect").disabled=connected||!serialAvailable;for(const id of ["disconnect","status","discover","pair","clear","usb-admin-key"])$(id).disabled=!connected;}
 function parseIdentity(raw){
  const s=raw.trim().toUpperCase();
  if(!/^[PR]:(?:[0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(s))return null;
@@ -102,6 +121,7 @@ $("connect").addEventListener("click",connect);
 $("disconnect").addEventListener("click",disconnect);
 $("status").addEventListener("click",()=>send("status"));
 $("discover").addEventListener("click",()=>send("discover"));
+$("usb-admin-key").addEventListener("click",()=>send("admin-key"));
 $("pair-form").addEventListener("submit",async e=>{
  e.preventDefault();const vest=parseIdentity($("vest").value),quest=parseIdentity($("quest").value);
  if(!vest||!quest||vest===quest){report("Enter two different, stable BLE identities.");return;}
@@ -116,5 +136,6 @@ if(serialAvailable)navigator.serial.addEventListener("disconnect",event=>{if(por
 else report("Web Serial is not supported in this browser. Download the UF2 and use a USB serial terminal.");
 controls(false);
 </script>
+<script src="admin.js" defer></script>
 </body>
 </html>

@@ -19,12 +19,16 @@
 
 #include <string.h>
 #include "pairing_policy.h"
+#include "x40_telemetry.h"
+#include "admin_policy.h"
+#include <zephyr/random/random.h>
+#include <psa/crypto.h>
 
 /* ==========================================================================
  * Version / hardware
  * ========================================================================== */
 
-#define TRUESHIFTER_VERSION  "3.1-paired"
+#define TRUESHIFTER_VERSION  "3.1-paired-x40-dev2"
 #define TRUESHIFTER_HARDWARE "nRF52840"
 
 #define ID_SUIT  0
@@ -32,15 +36,10 @@
 #define ID_ARMR  2
 #define ID_COUNT 3
 
-static uint8_t bh_serial_suit[10] = {
-	0xcf, 0xcb, 0x0d, 0x95, 0x5f, 0xf6, 0xee, 0x2c, 0xbd, 0x73
-};
-static uint8_t bh_serial_arml[10] = {
-	0xa0, 0xba, 0x0a, 0xd1, 0xbf, 0x36, 0x11, 0x30, 0xa4, 0xff
-};
-static uint8_t bh_serial_armr[10] = {
-	0xb0, 0x1c, 0xc1, 0xf8, 0xec, 0x12, 0x18, 0x4e, 0x09, 0x77
-};
+/* No baked-in serial values: filled only from local BLE identities before advertising. */
+static uint8_t bh_serial_suit[10];
+static uint8_t bh_serial_arml[10];
+static uint8_t bh_serial_armr[10];
 
 static const char *const id_name[ID_COUNT] = { "SUIT", "ARM_L", "ARM_R" };
 
@@ -111,8 +110,8 @@ static uint8_t bh_config_armr[3] = { 100, 2, 0 };
 
 static uint8_t bh_monitor_val;
 static uint8_t bh_ath_val[20];
-static uint16_t bh_battery_val = 50;
-static uint8_t bas_level = 100;
+static struct ts_battery_state battery_state;
+static uint8_t battery_pending;
 
 static uint8_t vest_intensity = 50;
 static uint8_t ems_intensity = 30;
@@ -175,6 +174,40 @@ static struct bt_conn *conn_arm_l;
 static struct bt_conn *conn_arm_r;
 
 static struct bt_le_ext_adv *adv_set[ID_COUNT];
+#define ADM_UUID_ENCODE(w32) BT_UUID_128_ENCODE(w32, 0x54a1, 0x4c79, 0x9f42, 0x7bb06a9e25d3)
+static struct bt_uuid_128 admin_service_uuid = BT_UUID_INIT_128(ADM_UUID_ENCODE(0x54a31000));
+static struct bt_uuid_128 admin_challenge_uuid = BT_UUID_INIT_128(ADM_UUID_ENCODE(0x54a31001));
+static struct bt_uuid_128 admin_auth_uuid = BT_UUID_INIT_128(ADM_UUID_ENCODE(0x54a31002));
+static struct bt_uuid_128 admin_status_uuid = BT_UUID_INIT_128(ADM_UUID_ENCODE(0x54a31003));
+static struct bt_uuid_128 admin_cmd_uuid = BT_UUID_INIT_128(ADM_UUID_ENCODE(0x54a31004));
+static struct bt_uuid_128 admin_candidates_uuid = BT_UUID_INIT_128(ADM_UUID_ENCODE(0x54a31005));
+static struct bt_le_ext_adv *admin_adv;
+static struct bt_conn *admin_conn;
+static K_MUTEX_DEFINE(admin_mutex);
+static uint8_t admin_key[TS_ADMIN_KEY_SIZE];
+static bool admin_key_ready, admin_crypto_ready, admin_authed, admin_nonce_valid;
+static uint8_t admin_nonce[TS_ADMIN_NONCE_SIZE];
+static bool admin_pending, admin_processing;
+static struct ts_admin_command admin_pending_cmd;
+static enum ts_admin_result admin_result;
+static struct ts_peer admin_vest_candidate = {.type = 255};
+static struct ts_peer admin_headset_candidate = {.type = 255};
+static char admin_name[24] = "TrueShifter Admin";
+
+static int admin_settings_set(const char *name, size_t len, settings_read_cb read_cb, void *cb_arg)
+{
+	if (strcmp(name, "key") != 0) return -ENOENT;
+	if (len != sizeof(admin_key)) return 0;
+	int rc = read_cb(cb_arg, admin_key, sizeof(admin_key));
+	if (rc == sizeof(admin_key)) {
+		uint8_t nonzero = 0;
+		for (unsigned i = 0; i < sizeof(admin_key); i++) nonzero |= admin_key[i];
+		admin_key_ready = nonzero != 0;
+	}
+	return 0;
+}
+SETTINGS_STATIC_HANDLER_DEFINE(ts_admin, "ts_admin", NULL, admin_settings_set, NULL, NULL);
+
 static struct ts_peer pinned_vest;
 static struct ts_peer pinned_headset;
 static bool pins_ready;
@@ -195,6 +228,54 @@ static bool match_peer(const struct ts_peer *expected, const bt_addr_le_t *addr)
 	return ts_peer_matches(expected, &actual);
 }
 
+static bool admin_role(struct bt_conn *conn)
+{
+	struct bt_conn_info info;
+	return conn && bt_conn_get_info(conn, &info) == 0 &&
+	       info.role == BT_CONN_ROLE_PERIPHERAL && info.id == TS_ADMIN_ID;
+}
+static bool admin_can_auth(struct bt_conn *conn)
+{
+	k_mutex_lock(&admin_mutex, K_FOREVER);
+	bool ok = admin_key_ready && admin_crypto_ready && admin_conn == conn;
+	k_mutex_unlock(&admin_mutex);
+	return ok && admin_role(conn) && bt_conn_get_security(conn) >= BT_SECURITY_L2;
+}
+static bool admin_authorized(struct bt_conn *conn)
+{
+	if (!admin_can_auth(conn)) return false;
+	k_mutex_lock(&admin_mutex, K_FOREVER);
+	bool ok = admin_authed && admin_conn == conn;
+	k_mutex_unlock(&admin_mutex);
+	return ok;
+}
+static bool peer_from_bt_addr(const bt_addr_le_t *addr, struct ts_peer *out)
+{
+	if (!addr) return false;
+	struct ts_peer p;
+	switch (addr->type) {
+	case BT_ADDR_LE_PUBLIC:
+	case BT_ADDR_LE_PUBLIC_ID: p.type = 0; break;
+	case BT_ADDR_LE_RANDOM:
+	case BT_ADDR_LE_RANDOM_ID: p.type = 1; break;
+	default: return false;
+	}
+	memcpy(p.bytes, addr->a.val, sizeof(p.bytes));
+	if (!ts_peer_valid(&p)) return false;
+	*out = p;
+	return true;
+}
+static void record_candidate(const bt_addr_le_t *addr, bool vest)
+{
+	if (!atomic_get(&discovery_mode) || pins_ready) return;
+	struct ts_peer candidate;
+	if (!peer_from_bt_addr(addr, &candidate)) return;
+	k_mutex_lock(&admin_mutex, K_FOREVER);
+	if (vest) admin_vest_candidate = candidate;
+	else admin_headset_candidate = candidate;
+	k_mutex_unlock(&admin_mutex);
+}
+
 static bool allowed_headset(struct bt_conn *conn)
 {
 	struct bt_conn_info info;
@@ -202,6 +283,19 @@ static bool allowed_headset(struct bt_conn *conn)
 	       bt_conn_get_info(conn, &info) == 0 &&
 	       info.role == BT_CONN_ROLE_PERIPHERAL && info.id < ID_COUNT &&
 	       match_peer(&pinned_headset, bt_conn_get_dst(conn));
+}
+
+static bool vest_ready_now(void)
+{
+	k_mutex_lock(&state_mutex, K_FOREVER);
+	bool ready = is_connected_to_truegear;
+	k_mutex_unlock(&state_mutex);
+	return ready;
+}
+
+static bool host_available_now(void)
+{
+	return ts_host_available(pins_ready, atomic_get(&discovery_mode), vest_ready_now());
 }
 
 static bool allowed_input(struct bt_conn *conn)
@@ -494,10 +588,42 @@ static ssize_t write_bh_config(struct bt_conn *conn, const struct bt_gatt_attr *
 	return len;
 }
 
+static uint8_t battery_for_conn(struct bt_conn *conn)
+{
+	uint8_t id = conn_get_id(conn);
+	if (id >= TS_TELEMETRY_IDS) return TS_BATTERY_UNKNOWN_FALLBACK;
+	k_mutex_lock(&state_mutex, K_FOREVER);
+	uint8_t pct = ts_battery_report(&battery_state.sample[id]);
+	k_mutex_unlock(&state_mutex);
+	return pct;
+}
+
+static ssize_t read_bh_battery(struct bt_conn *conn, const struct bt_gatt_attr *attr,
+			       void *buf, uint16_t len, uint16_t offset)
+{
+	uint16_t battery_le = sys_cpu_to_le16(battery_for_conn(conn));
+	return bt_gatt_attr_read(conn, attr, buf, len, offset, &battery_le, sizeof(battery_le));
+}
+
+static ssize_t read_bas_battery(struct bt_conn *conn, const struct bt_gatt_attr *attr,
+				void *buf, uint16_t len, uint16_t offset)
+{
+	uint8_t pct = battery_for_conn(conn);
+	return bt_gatt_attr_read(conn, attr, buf, len, offset, &pct, sizeof(pct));
+}
+
+static ssize_t write_bh_battery(struct bt_conn *conn, const struct bt_gatt_attr *attr,
+				const void *buf, uint16_t len, uint16_t offset, uint8_t flags)
+{
+	if (!allowed_input(conn)) return BT_GATT_ERR(BT_ATT_ERR_AUTHORIZATION);
+	if (offset > 2 || len > 2U - offset) return BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);
+	/* Keep the writable characteristic for player compatibility. Only actual
+	 * vest status frames can change the independently reported battery. */
+	return len;
+}
+
 static struct gatt_buf ath_buf = { bh_ath_val, sizeof(bh_ath_val) };
-static struct gatt_buf battery_buf = { &bh_battery_val, sizeof(bh_battery_val) };
 static struct gatt_buf monitor_buf = { &bh_monitor_val, sizeof(bh_monitor_val) };
-static struct gatt_buf bas_buf = { &bas_level, sizeof(bas_level) };
 
 /* ==========================================================================
  * Diagnostics
@@ -1048,6 +1174,134 @@ static ssize_t write_ts_config(struct bt_conn *conn, const struct bt_gatt_attr *
 static void bh_ccc_cfg_changed(const struct bt_gatt_attr *attr, uint16_t value)
 {
 	printk("[GATT] CCC changed: 0x%04x\n", value);
+	if (value == BT_GATT_CCC_NOTIFY) {
+		k_mutex_lock(&state_mutex, K_FOREVER);
+		battery_pending |= (1U << TS_TELEMETRY_IDS) - 1U;
+		k_mutex_unlock(&state_mutex);
+	}
+}
+
+/* Desktop management has no access to the game characteristics. The proof
+ * is a truncated 128-bit HMAC-SHA256 of a fresh device nonce. The key must
+ * first be provisioned locally over USB and never travels over BLE. */
+static ssize_t read_admin_challenge(struct bt_conn *conn, const struct bt_gatt_attr *attr,
+				    void *buf, uint16_t len, uint16_t offset)
+{
+	if (!admin_can_auth(conn)) return BT_GATT_ERR(BT_ATT_ERR_AUTHORIZATION);
+	uint8_t nonce[TS_ADMIN_NONCE_SIZE];
+	k_mutex_lock(&admin_mutex, K_FOREVER);
+	bool valid = admin_nonce_valid && !admin_authed;
+	memcpy(nonce, admin_nonce, sizeof(nonce));
+	k_mutex_unlock(&admin_mutex);
+	if (!valid) return BT_GATT_ERR(BT_ATT_ERR_AUTHORIZATION);
+	return bt_gatt_attr_read(conn, attr, buf, len, offset, nonce, sizeof(nonce));
+}
+static bool compute_admin_proof(const uint8_t key[TS_ADMIN_KEY_SIZE],
+				const uint8_t nonce[TS_ADMIN_NONCE_SIZE], uint8_t mac[32])
+{
+	psa_key_attributes_t a = PSA_KEY_ATTRIBUTES_INIT;
+	psa_key_id_t id = 0;
+	size_t written = 0;
+	psa_set_key_type(&a, PSA_KEY_TYPE_HMAC);
+	psa_set_key_bits(&a, TS_ADMIN_KEY_SIZE * 8);
+	psa_set_key_usage_flags(&a, PSA_KEY_USAGE_SIGN_MESSAGE);
+	psa_set_key_algorithm(&a, PSA_ALG_HMAC(PSA_ALG_SHA_256));
+	psa_status_t st = psa_import_key(&a, key, TS_ADMIN_KEY_SIZE, &id);
+	psa_reset_key_attributes(&a);
+	if (st != PSA_SUCCESS) return false;
+	st = psa_mac_compute(id, PSA_ALG_HMAC(PSA_ALG_SHA_256),
+			      nonce, TS_ADMIN_NONCE_SIZE, mac, 32, &written);
+	(void)psa_destroy_key(id);
+	return st == PSA_SUCCESS && written == 32;
+}
+static ssize_t write_admin_auth(struct bt_conn *conn, const struct bt_gatt_attr *attr,
+				const void *buf, uint16_t len, uint16_t offset, uint8_t flags)
+{
+	if (!admin_can_auth(conn)) return BT_GATT_ERR(BT_ATT_ERR_AUTHORIZATION);
+	if (offset != 0 || len != TS_ADMIN_PROOF_SIZE || flags & BT_GATT_WRITE_FLAG_PREPARE)
+		return BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);
+	uint8_t key[TS_ADMIN_KEY_SIZE], nonce[TS_ADMIN_NONCE_SIZE], mac[32] = {0};
+	k_mutex_lock(&admin_mutex, K_FOREVER);
+	bool valid = admin_nonce_valid && !admin_authed && admin_conn == conn;
+	memcpy(key, admin_key, sizeof(key));
+	memcpy(nonce, admin_nonce, sizeof(nonce));
+	admin_nonce_valid = false;
+	k_mutex_unlock(&admin_mutex);
+	bool authenticated = valid && compute_admin_proof(key, nonce, mac) && ts_admin_proof_equal(mac, buf);
+	memset(key, 0, sizeof(key)); memset(mac, 0, sizeof(mac));
+	k_mutex_lock(&admin_mutex, K_FOREVER);
+	if (admin_conn != conn) authenticated = false;
+	if (authenticated) admin_authed = true;
+	k_mutex_unlock(&admin_mutex);
+	return authenticated ? len : BT_GATT_ERR(BT_ATT_ERR_AUTHORIZATION);
+}
+static ssize_t read_admin_status(struct bt_conn *conn, const struct bt_gatt_attr *attr,
+				 void *buf, uint16_t len, uint16_t offset)
+{
+	if (!admin_authorized(conn)) return BT_GATT_ERR(BT_ATT_ERR_AUTHORIZATION);
+	uint8_t status[18] = {1};
+	status[1] = (pins_ready ? 1U : 0U) | (atomic_get(&discovery_mode) ? 2U : 0U) | (vest_ready_now() ? 4U : 0U);
+	k_mutex_lock(&config_mutex, K_FOREVER);
+	status[2] = vest_intensity;
+	k_mutex_unlock(&config_mutex);
+	k_mutex_lock(&admin_mutex, K_FOREVER);
+	status[3] = admin_result;
+	if (ts_peer_valid(&admin_vest_candidate)) status[1] |= 8U;
+	if (ts_peer_valid(&admin_headset_candidate)) status[1] |= 16U;
+	k_mutex_unlock(&admin_mutex);
+	if (pins_ready) {
+		ts_admin_peer_bytes(status + 4, &pinned_vest);
+		ts_admin_peer_bytes(status + 11, &pinned_headset);
+	} else { status[4] = 255; status[11] = 255; }
+	return bt_gatt_attr_read(conn, attr, buf, len, offset, status, sizeof(status));
+}
+static ssize_t read_admin_candidates(struct bt_conn *conn, const struct bt_gatt_attr *attr,
+				     void *buf, uint16_t len, uint16_t offset)
+{
+	if (!admin_authorized(conn)) return BT_GATT_ERR(BT_ATT_ERR_AUTHORIZATION);
+	uint8_t data[14];
+	k_mutex_lock(&admin_mutex, K_FOREVER);
+	ts_admin_peer_bytes(data, &admin_vest_candidate);
+	ts_admin_peer_bytes(data + 7, &admin_headset_candidate);
+	k_mutex_unlock(&admin_mutex);
+	return bt_gatt_attr_read(conn, attr, buf, len, offset, data, sizeof(data));
+}
+static ssize_t write_admin_cmd(struct bt_conn *conn, const struct bt_gatt_attr *attr,
+			       const void *buf, uint16_t len, uint16_t offset, uint8_t flags)
+{
+	if (!admin_authorized(conn)) return BT_GATT_ERR(BT_ATT_ERR_AUTHORIZATION);
+	struct ts_admin_command cmd;
+	if (offset || flags & BT_GATT_WRITE_FLAG_PREPARE || !ts_admin_parse(buf, len, &cmd))
+		return BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);
+	k_mutex_lock(&admin_mutex, K_FOREVER);
+	if (admin_pending || admin_processing || admin_conn != conn || !admin_authed) {
+		k_mutex_unlock(&admin_mutex);
+		return BT_GATT_ERR(BT_ATT_ERR_UNLIKELY);
+	}
+	admin_pending_cmd = cmd; admin_pending = true; admin_result = TS_ADMIN_QUEUED;
+	k_mutex_unlock(&admin_mutex);
+	return len;
+}
+BT_GATT_SERVICE_DEFINE(admin_svc,
+	BT_GATT_PRIMARY_SERVICE(&admin_service_uuid.uuid),
+	BT_GATT_CHARACTERISTIC(&admin_challenge_uuid.uuid, BT_GATT_CHRC_READ,
+			      BT_GATT_PERM_READ_ENCRYPT, read_admin_challenge, NULL, NULL),
+	BT_GATT_CHARACTERISTIC(&admin_auth_uuid.uuid, BT_GATT_CHRC_WRITE,
+			      BT_GATT_PERM_WRITE_ENCRYPT, NULL, write_admin_auth, NULL),
+	BT_GATT_CHARACTERISTIC(&admin_status_uuid.uuid, BT_GATT_CHRC_READ,
+			      BT_GATT_PERM_READ_ENCRYPT, read_admin_status, NULL, NULL),
+	BT_GATT_CHARACTERISTIC(&admin_candidates_uuid.uuid, BT_GATT_CHRC_READ,
+			      BT_GATT_PERM_READ_ENCRYPT, read_admin_candidates, NULL, NULL),
+	BT_GATT_CHARACTERISTIC(&admin_cmd_uuid.uuid, BT_GATT_CHRC_WRITE,
+			      BT_GATT_PERM_WRITE_ENCRYPT, NULL, write_admin_cmd, NULL),
+);
+static bool is_admin_value(const struct bt_gatt_attr *attr)
+{
+	return !bt_uuid_cmp(attr->uuid, &admin_challenge_uuid.uuid) ||
+	       !bt_uuid_cmp(attr->uuid, &admin_auth_uuid.uuid) ||
+	       !bt_uuid_cmp(attr->uuid, &admin_status_uuid.uuid) ||
+	       !bt_uuid_cmp(attr->uuid, &admin_cmd_uuid.uuid) ||
+	       !bt_uuid_cmp(attr->uuid, &admin_candidates_uuid.uuid);
 }
 
 /* ==========================================================================
@@ -1060,7 +1314,9 @@ static ssize_t read_gap_name(struct bt_conn *conn, const struct bt_gatt_attr *at
 	const char *n;
 	uint8_t id = conn_get_id(conn);
 
-	if (id == ID_ARML) {
+	if (id == TS_ADMIN_ID) {
+		n = admin_name;
+	} else if (id == ID_ARML) {
 		n = str_model_arm_l;
 	} else if (id == ID_ARMR) {
 		n = str_model_arm_r;
@@ -1143,7 +1399,7 @@ BT_GATT_SERVICE_DEFINE(bas_svc,
 
 	BT_GATT_CHARACTERISTIC(BT_UUID_BAS_BATTERY_LEVEL,
 		BT_GATT_CHRC_READ | BT_GATT_CHRC_NOTIFY, BT_GATT_PERM_READ,
-		read_buf, NULL, &bas_buf),
+		read_bas_battery, NULL, NULL),
 	BT_GATT_CCC(bh_ccc_cfg_changed, BT_GATT_PERM_READ | BT_GATT_PERM_WRITE),
 );
 
@@ -1161,7 +1417,7 @@ BT_GATT_SERVICE_DEFINE(bh_svc,
 	BT_GATT_CHARACTERISTIC(&bh_char_battery_uuid.uuid,
 		BT_GATT_CHRC_READ | BT_GATT_CHRC_WRITE_WITHOUT_RESP | BT_GATT_CHRC_NOTIFY,
 		BT_GATT_PERM_READ | BT_GATT_PERM_WRITE,
-		read_buf, write_buf, &battery_buf),
+		read_bh_battery, write_bh_battery, NULL),
 	BT_GATT_CCC(bh_ccc_cfg_changed, BT_GATT_PERM_READ | BT_GATT_PERM_WRITE),
 
 	BT_GATT_CHARACTERISTIC(&bh_char_serial_uuid.uuid,
@@ -1192,6 +1448,38 @@ BT_GATT_SERVICE_DEFINE(bh_svc,
 		read_buf, write_buf, &ath_buf),
 );
 
+struct battery_notification {
+	uint8_t changed_mask;
+	uint8_t percent[TS_TELEMETRY_IDS];
+};
+
+static void notify_battery_peer(struct bt_conn *conn, void *user_data)
+{
+	struct battery_notification *notice = user_data;
+	if (!allowed_input(conn)) return;
+	uint8_t id = conn_get_id(conn);
+	if (id >= TS_TELEMETRY_IDS || !(notice->changed_mask & (1U << id))) return;
+	uint8_t pct = notice->percent[id];
+	uint16_t battery_le = sys_cpu_to_le16(pct);
+	/* Notifications go only to this bonded role; Zephyr checks its CCC. */
+	(void)bt_gatt_notify_uuid(conn, &bh_char_battery_uuid.uuid, NULL,
+				  &battery_le, sizeof(battery_le));
+	(void)bt_gatt_notify_uuid(conn, BT_UUID_BAS_BATTERY_LEVEL, NULL, &pct, sizeof(pct));
+}
+
+static void publish_battery_updates(void)
+{
+	struct battery_notification notice;
+	k_mutex_lock(&state_mutex, K_FOREVER);
+	notice.changed_mask = battery_pending;
+	battery_pending = 0;
+	for (unsigned id = 0; id < TS_TELEMETRY_IDS; id++)
+		notice.percent[id] = ts_battery_report(&battery_state.sample[id]);
+	k_mutex_unlock(&state_mutex);
+	if (notice.changed_mask && vest_ready_now())
+		bt_conn_foreach(BT_CONN_TYPE_LE, notify_battery_peer, &notice);
+}
+
 /* ==========================================================================
  * TrueGear client
  * ========================================================================== */
@@ -1207,50 +1495,39 @@ static struct bt_gatt_discover_params discover_params;
 static struct bt_gatt_discover_params sub_disc_params;
 static struct bt_gatt_subscribe_params subscribe_params;
 
-static int voltage_to_pct(int mv)
-{
-	int pct;
-	if (mv >= 4150) return 100;
-	if (mv <= 3300) return 0;
-	pct = (int)(((mv - 3300) * 100) / 850);
-	if (pct > 100) pct = 100;
-	if (pct < 0) pct = 0;
-	return pct;
-}
-
 static uint8_t tg_notify_func(struct bt_conn *conn,
 			      struct bt_gatt_subscribe_params *params,
 			      const void *data, uint16_t length)
 {
-	const uint8_t *pdata = data;
-
 	if (!data) {
 		params->value_handle = 0U;
 		return BT_GATT_ITER_STOP;
 	}
+	if (!pins_ready || atomic_get(&discovery_mode) || conn != tg_conn ||
+	    !match_peer(&pinned_vest, bt_conn_get_dst(conn)))
+		return BT_GATT_ITER_CONTINUE;
+	const uint8_t *p = data;
+	k_mutex_lock(&state_mutex, K_FOREVER);
+	uint8_t changed = ts_battery_from_status(&battery_state, p, length);
+	battery_pending |= changed;
+	struct ts_battery_state snapshot = battery_state;
+	k_mutex_unlock(&state_mutex);
 
-	if (length == 20 && pdata[0] == 0x68 && pdata[1] == 0x68 && pdata[3] == 0x81) {
-		int vest_mv = (pdata[9] << 8) | pdata[10];
-		bool left_on = (pdata[11] == 0x01);
-		bool right_on = (pdata[15] == 0x01);
-		int left_mv = (pdata[13] << 8) | pdata[14];
-		int right_mv = (pdata[17] << 8) | pdata[18];
-
-		int percentage = voltage_to_pct(vest_mv);
-
-		if (left_on) diag.arm_l_active++;
-		if (right_on) diag.arm_r_active++;
-
-		printk("[CLIENT] BATTERY: %d%% (%d mV)", percentage, vest_mv);
-		if (left_on) printk(" | ARM_L: %d mV (%d%%)", left_mv, voltage_to_pct(left_mv));
-		if (right_on) printk(" | ARM_R: %d mV (%d%%)", right_mv, voltage_to_pct(right_mv));
-		printk("\n");
-
-		bh_battery_val = (uint16_t)percentage;
-		bt_gatt_notify_uuid(NULL, &bh_char_battery_uuid.uuid, NULL,
-				    &bh_battery_val, sizeof(bh_battery_val));
+	if (length == 20 && p[0] == 0x68 && p[1] == 0x68 && p[3] == 0x81) {
+		if (p[11] == 1U) diag.arm_l_active++;
+		if (p[15] == 1U) diag.arm_r_active++;
+		if (changed) {
+			for (unsigned id = 0; id < TS_TELEMETRY_IDS; id++) {
+				if (changed & (1U << id)) {
+					struct ts_battery_sample sample = snapshot.sample[id];
+					if (sample.valid)
+						printk("[CLIENT] %s battery estimate %u%%\n", id_name[id], sample.percent);
+					else
+						printk("[CLIENT] %s battery unavailable\n", id_name[id]);
+				}
+			}
+		}
 	}
-
 	return BT_GATT_ITER_CONTINUE;
 }
 
@@ -1259,6 +1536,7 @@ static void tg_subscribe_cb(struct bt_conn *conn, uint8_t err,
 {
 	if (err) {
 		printk("[CLIENT] Subscribe failed (err %u)\n", err);
+		(void)bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
 		return;
 	}
 
@@ -1336,6 +1614,7 @@ static uint8_t discover_func(struct bt_conn *conn, const struct bt_gatt_attr *at
 		err = bt_gatt_discover(conn, params);
 		if (err) {
 			printk("[CLIENT] Discover failed (err %d)\n", err);
+			(void)bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
 		}
 		return BT_GATT_ITER_STOP;
 	}
@@ -1369,6 +1648,7 @@ static void start_discovery(struct bt_conn *conn)
 	err = bt_gatt_discover(conn, &discover_params);
 	if (err) {
 		printk("[CLIENT] Discover failed (err %d)\n", err);
+		(void)bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
 	}
 }
 
@@ -1532,6 +1812,7 @@ static void device_found(const bt_addr_le_t *addr, int8_t rssi, uint8_t type,
 
 	if (!pins_ready || atomic_get(&discovery_mode)) {
 		if (!atomic_get(&discovery_mode)) return;
+		record_candidate(addr, true);
 		static uint32_t last_log;
 		uint32_t now = k_uptime_get_32();
 		if (now - last_log < 1000U) return;
@@ -1658,8 +1939,28 @@ static void connected(struct bt_conn *conn, uint8_t conn_err)
 		return;
 	}
 
+	if (info.id == TS_ADMIN_ID) {
+		k_mutex_lock(&admin_mutex, K_FOREVER);
+		bool ok = admin_key_ready && admin_crypto_ready && !admin_conn;
+		if (ok) {
+			admin_conn = bt_conn_ref(conn);
+			admin_authed = false;
+			admin_nonce_valid = sys_csrand_get(admin_nonce, sizeof(admin_nonce)) == 0;
+			ok = admin_nonce_valid;
+		}
+		k_mutex_unlock(&admin_mutex);
+		if (!ok) {
+			(void)bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+			return;
+		}
+		(void)bt_conn_set_bondable(conn, false);
+		if (admin_adv) (void)bt_le_ext_adv_stop(admin_adv);
+		if (bt_conn_set_security(conn, BT_SECURITY_L2) != 0)
+			(void)bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+		return;
+	}
 	bool enrolling = atomic_get(&discovery_mode) && !pins_ready && info.id < ID_COUNT;
-	if (!allowed_headset(conn) && !enrolling) {
+	if ((!allowed_headset(conn) || !vest_ready_now()) && !enrolling) {
 		printk("[PAIR] Rejected headset: %s (type %u)\n",
 		       addr_str, bt_conn_get_dst(conn)->type);
 		(void)bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
@@ -1708,10 +2009,23 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
 	bt_addr_le_to_str(bt_conn_get_dst(conn), addr_str, sizeof(addr_str));
 	printk("Disconnected: %s, reason 0x%02x\n", addr_str, reason);
 
+	k_mutex_lock(&admin_mutex, K_FOREVER);
+	if (conn == admin_conn) {
+		bt_conn_unref(admin_conn);
+		admin_conn = NULL;
+		admin_authed = false;
+		admin_nonce_valid = false;
+		memset(admin_nonce, 0, sizeof(admin_nonce));
+		k_mutex_unlock(&admin_mutex);
+		return;
+	}
+	k_mutex_unlock(&admin_mutex);
 	if (conn == tg_conn) {
 		printk("[CLIENT] TrueGear disconnected\n");
 		k_mutex_lock(&state_mutex, K_FOREVER);
 		is_connected_to_truegear = false;
+		memset(&battery_state, 0, sizeof(battery_state));
+		battery_pending = 0;
 		k_mutex_unlock(&state_mutex);
 		k_mutex_lock(&motor_mutex, K_FOREVER);
 		memset(current_motor_state, 0, sizeof(current_motor_state));
@@ -1774,8 +2088,8 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
 static void pairing_confirm(struct bt_conn *conn)
 {
 	struct bt_conn_info info;
-	if (allowed_headset(conn) || (atomic_get(&discovery_mode) && !pins_ready &&
-	    bt_conn_get_info(conn, &info) == 0 && info.role == BT_CONN_ROLE_PERIPHERAL))
+	if (admin_role(conn) || allowed_headset(conn) || (atomic_get(&discovery_mode) && !pins_ready &&
+	    bt_conn_get_info(conn, &info) == 0 && info.role == BT_CONN_ROLE_PERIPHERAL && info.id < ID_COUNT))
 		bt_conn_auth_pairing_confirm(conn);
 	else
 		bt_conn_auth_cancel(conn);
@@ -1785,9 +2099,9 @@ static enum bt_security_err pairing_accept(struct bt_conn *conn,
 					   const struct bt_conn_pairing_feat *const feat)
 {
 	struct bt_conn_info info;
-	if (allowed_headset(conn)) return BT_SECURITY_ERR_SUCCESS;
+	if (admin_role(conn) || allowed_headset(conn)) return BT_SECURITY_ERR_SUCCESS;
 	if (atomic_get(&discovery_mode) && !pins_ready &&
-	    bt_conn_get_info(conn, &info) == 0 && info.role == BT_CONN_ROLE_PERIPHERAL)
+	    bt_conn_get_info(conn, &info) == 0 && info.role == BT_CONN_ROLE_PERIPHERAL && info.id < ID_COUNT)
 		return BT_SECURITY_ERR_SUCCESS;
 	return BT_SECURITY_ERR_AUTH_REQUIREMENT;
 }
@@ -1797,6 +2111,7 @@ static void pairing_complete(struct bt_conn *conn, bool bonded)
 	char addr_str[BT_ADDR_LE_STR_LEN];
 	bt_addr_le_to_str(bt_conn_get_dst(conn), addr_str, sizeof(addr_str));
 	printk("[SMP] Pairing completed: %s, type %u, bonded: %d\n", addr_str, bt_conn_get_dst(conn)->type, bonded);
+	if (bonded && !admin_role(conn)) record_candidate(bt_conn_get_dst(conn), false);
 }
 
 static void pairing_failed(struct bt_conn *conn, enum bt_security_err reason)
@@ -1848,11 +2163,20 @@ static struct bt_gatt_cb gatt_callbacks = {
 
 static bool gatt_auth_read(struct bt_conn *conn, const struct bt_gatt_attr *attr)
 {
+	if (admin_role(conn)) {
+		return is_admin_value(attr) ||
+		       !bt_uuid_cmp(attr->uuid, BT_UUID_GATT_PRIMARY) ||
+		       !bt_uuid_cmp(attr->uuid, BT_UUID_GATT_CHRC) ||
+		       !bt_uuid_cmp(attr->uuid, BT_UUID_GAP_DEVICE_NAME);
+	}
+	if (is_admin_value(attr)) return false;
 	return allowed_headset(conn) || (atomic_get(&discovery_mode) && !pins_ready);
 }
 
 static bool gatt_auth_write(struct bt_conn *conn, const struct bt_gatt_attr *attr)
 {
+	if (admin_role(conn)) return is_admin_value(attr);
+	if (is_admin_value(attr)) return false;
 	return allowed_input(conn);
 }
 
@@ -1933,7 +2257,7 @@ static const struct bt_le_adv_param adv_params[ID_COUNT] = {
 
 static void start_advertising_id(uint8_t id)
 {
-	if (id >= ID_COUNT || adv_set[id] == NULL) return;
+	if (!host_available_now() || id >= ID_COUNT || adv_set[id] == NULL) return;
 
 	int err = bt_le_ext_adv_start(adv_set[id], BT_LE_EXT_ADV_START_DEFAULT);
 	if (!err) {
@@ -1952,6 +2276,31 @@ static void start_advertising(void)
 {
 	for (uint8_t i = 0; i < ID_COUNT; i++) {
 		start_advertising_id(i);
+	}
+}
+
+static void disconnect_virtual_peer(struct bt_conn *conn, void *unused)
+{
+	struct bt_conn_info info;
+	if (bt_conn_get_info(conn, &info) == 0 &&
+	    info.type == BT_CONN_TYPE_LE && info.role == BT_CONN_ROLE_PERIPHERAL &&
+	    info.id < ID_COUNT)
+		(void)bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+}
+
+static void sync_host_availability(void)
+{
+	static bool was_available;
+	bool available = host_available_now();
+	if (available == was_available) return;
+	was_available = available;
+	if (available) {
+		start_advertising();
+	} else {
+		/* All virtual identities become unreachable when the pinned physical
+		 * device goes away, rather than reporting a false connected X40. */
+		for (uint8_t id = 0; id < ID_COUNT; id++) stop_advertising_id(id);
+		bt_conn_foreach(BT_CONN_TYPE_LE, disconnect_virtual_peer, NULL);
 	}
 }
 
@@ -1994,29 +2343,72 @@ static void create_advertising_sets(void)
 	}
 }
 
+static void sync_admin_advertising(void)
+{
+	k_mutex_lock(&admin_mutex, K_FOREVER);
+	bool enabled = admin_key_ready && admin_crypto_ready && !admin_conn;
+	k_mutex_unlock(&admin_mutex);
+	if (!enabled) return;
+	if (!admin_adv) {
+		const struct bt_le_adv_param params = {
+			.id = TS_ADMIN_ID,
+			.options = BT_LE_ADV_OPT_CONN | BT_LE_ADV_OPT_USE_IDENTITY,
+			.interval_min = BT_GAP_ADV_FAST_INT_MIN_2,
+			.interval_max = BT_GAP_ADV_FAST_INT_MAX_2,
+		};
+		const struct bt_data ad[] = {
+			BT_DATA_BYTES(BT_DATA_FLAGS, BT_LE_AD_GENERAL | BT_LE_AD_NO_BREDR),
+			BT_DATA_BYTES(BT_DATA_UUID128_ALL, ADM_UUID_ENCODE(0x54a31000)),
+		};
+		const struct bt_data sd[] = {
+			BT_DATA(BT_DATA_NAME_COMPLETE, admin_name, strlen(admin_name)),
+		};
+		int err = bt_le_ext_adv_create(&params, NULL, &admin_adv);
+		if (err) {
+			admin_adv = NULL;
+			printk("[ADMIN] Create advertising failed (%d)\n", err);
+			return;
+		}
+		err = bt_le_ext_adv_set_data(admin_adv, ad, ARRAY_SIZE(ad), sd, ARRAY_SIZE(sd));
+		if (err) {
+			(void)bt_le_ext_adv_delete(admin_adv);
+			admin_adv = NULL;
+			printk("[ADMIN] Advertise data failed (%d)\n", err);
+			return;
+		}
+	}
+	(void)bt_le_ext_adv_start(admin_adv, BT_LE_EXT_ADV_START_DEFAULT);
+}
+
 /* ==========================================================================
  * Sleeve identity creation
  * ========================================================================== */
 
 static bool create_local_identities(void)
 {
-	bt_addr_le_t ids[ID_COUNT];
+	bt_addr_le_t ids[TS_LOCAL_ID_COUNT];
 	size_t count = ARRAY_SIZE(ids);
 	bt_id_get(ids, &count);
-	while (count < ID_COUNT) {
+	while (count < TS_LOCAL_ID_COUNT) {
 		int id = bt_id_create(NULL, NULL);
 		if (id < 0 || id != count) return false;
 		count = ARRAY_SIZE(ids);
 		bt_id_get(ids, &count);
 		if (count <= (size_t)id) return false;
 	}
-	if (count != ID_COUNT) return false;
+	if (count != TS_LOCAL_ID_COUNT) return false;
 
 	uint8_t *serials[] = { bh_serial_suit, bh_serial_arml, bh_serial_armr };
-	for (uint8_t i = 0; i < ID_COUNT; i++) {
+	for (uint8_t i = 0; i < TS_LOCAL_ID_COUNT; i++) {
 		if (!bt_addr_le_cmp(&ids[i], BT_ADDR_LE_ANY)) return false;
 		for (uint8_t j = 0; j < i; j++)
 			if (!bt_addr_le_cmp(&ids[i], &ids[j])) return false;
+		if (i == TS_ADMIN_ID) {
+			snprintk(admin_name, sizeof(admin_name), "TS Admin %02X%02X",
+				 ids[i].a.val[1], ids[i].a.val[0]);
+			printk("[ADMIN] Device name: %s\n", admin_name);
+			continue;
+		}
 		memcpy(serials[i], ids[i].a.val, 6);
 		serials[i][6] = ids[i].type;
 		serials[i][7] = i;
@@ -2031,10 +2423,142 @@ static bool create_local_identities(void)
 
 /* USB-only commissioning. Do not write peer addresses through BLE or
  * automatically select the first headset/west. Pairings survive ordinary boots. */
+static void configure_admin_key(void)
+{
+	if (!admin_crypto_ready) {
+		printk("[ADMIN] Crypto unavailable. No management access.\n");
+		return;
+	}
+	k_mutex_lock(&admin_mutex, K_FOREVER);
+	bool ready = admin_key_ready;
+	k_mutex_unlock(&admin_mutex);
+	if (!ready) {
+		uint8_t key[TS_ADMIN_KEY_SIZE];
+		if (sys_csrand_get(key, sizeof(key)) != 0) {
+			printk("[ADMIN] Secure RNG unavailable.\n");
+			return;
+		}
+		int err = settings_save_one("ts_admin/key", key, sizeof(key));
+		if (err) {
+			memset(key, 0, sizeof(key));
+			printk("[ADMIN] Key save failed (%d).\n", err);
+			return;
+		}
+		k_mutex_lock(&admin_mutex, K_FOREVER);
+		memcpy(admin_key, key, sizeof(key));
+		admin_key_ready = true;
+		k_mutex_unlock(&admin_mutex);
+		memset(key, 0, sizeof(key));
+	}
+	/* Only the deliberate local USB command displays this secret. */
+	k_mutex_lock(&admin_mutex, K_FOREVER);
+	printk("[ADMIN] Device %s | Admin code: ", admin_name);
+	for (unsigned i = 0; i < sizeof(admin_key); i++) printk("%02x", admin_key[i]);
+	printk("\n");
+	k_mutex_unlock(&admin_mutex);
+	sync_admin_advertising();
+}
+static enum ts_admin_result begin_enrollment(void)
+{
+	if (pins_ready) return TS_ADMIN_REJECTED;
+	if (atomic_get(&discovery_mode)) return TS_ADMIN_OK;
+	k_mutex_lock(&admin_mutex, K_FOREVER);
+	memset(&admin_vest_candidate, 0, sizeof(admin_vest_candidate));
+	memset(&admin_headset_candidate, 0, sizeof(admin_headset_candidate));
+	admin_vest_candidate.type = 255;
+	admin_headset_candidate.type = 255;
+	k_mutex_unlock(&admin_mutex);
+	atomic_set(&discovery_mode, 1);
+	create_advertising_sets();
+	start_scan();
+	printk("[PAIR] Enrollment ON. All output blocked. Pair only the intended headset.\n");
+	return TS_ADMIN_OK;
+}
+static enum ts_admin_result store_pair_and_reboot(const struct ts_peer *v, const struct ts_peer *h)
+{
+	if (pins_ready || !atomic_get(&discovery_mode)) return TS_ADMIN_REJECTED;
+	uint8_t data[TS_PAIR_BLOB_SIZE];
+	if (!ts_pair_encode(v, h, data)) return TS_ADMIN_REJECTED;
+	int err = settings_save_one("ts_pair/pins", data, sizeof(data));
+	if (err) {
+		printk("[PAIR] Save failed (%d); no authorization granted.\n", err);
+		return TS_ADMIN_STORAGE_ERROR;
+	}
+	printk("[PAIR] Saved. Restarting into locked mode.\n");
+	/* Let the delayed settings store persist newly created headset bonds. */
+	k_msleep(1500);
+	sys_reboot(SYS_REBOOT_COLD);
+	return TS_ADMIN_OK;
+}
+static enum ts_admin_result clear_pair_and_reboot(void)
+{
+	k_mutex_lock(&state_mutex, K_FOREVER);
+	bool busy = tg_conn || is_connected_to_truegear || tg_connecting || do_connect;
+	k_mutex_unlock(&state_mutex);
+	if (busy || conn_suit || conn_arm_l || conn_arm_r) {
+		printk("[PAIR] Disconnect/power off the vest and headset first.\n");
+		return TS_ADMIN_BUSY;
+	}
+	int err = settings_delete("ts_pair/pins");
+	if (err) {
+		printk("[PAIR] Delete failed (%d).\n", err);
+		return TS_ADMIN_STORAGE_ERROR;
+	}
+	/* Admin key remains; only game bonds/pins are cleared. */
+	for (uint8_t id = 0; id < ID_COUNT; id++) {
+		err = bt_unpair(id, NULL);
+		if (err) printk("[PAIR] Bond removal id %u failed (%d)\n", id, err);
+	}
+	printk("[PAIR] Cleared. Restarting into unconfigured mode.\n");
+	k_msleep(500);
+	sys_reboot(SYS_REBOOT_COLD);
+	return TS_ADMIN_OK;
+}
+static void process_admin_commands(void)
+{
+	struct ts_admin_command cmd;
+	k_mutex_lock(&admin_mutex, K_FOREVER);
+	if (!admin_pending) {
+		k_mutex_unlock(&admin_mutex);
+		return;
+	}
+	cmd = admin_pending_cmd;
+	admin_pending = false;
+	admin_processing = true;
+	k_mutex_unlock(&admin_mutex);
+	enum ts_admin_result result = TS_ADMIN_REJECTED;
+	switch (cmd.op) {
+	case TS_ADMIN_VIBRATION: {
+		/* Only vest vibration scale. No EMS settings or output command. */
+		uint8_t value = cmd.vibration;
+		if (settings_save_one("ts/vest_int", &value, 1)) result = TS_ADMIN_STORAGE_ERROR;
+		else {
+			k_mutex_lock(&config_mutex, K_FOREVER);
+			vest_intensity = value;
+			k_mutex_unlock(&config_mutex);
+			result = TS_ADMIN_OK;
+		}
+		break;
+	}
+	case TS_ADMIN_DISCOVER: result = begin_enrollment(); break;
+	case TS_ADMIN_PAIR: result = store_pair_and_reboot(&cmd.vest, &cmd.headset); break;
+	case TS_ADMIN_CLEAR_PAIR: result = clear_pair_and_reboot(); break;
+	default: break;
+	}
+	k_mutex_lock(&admin_mutex, K_FOREVER);
+	admin_result = result;
+	admin_processing = false;
+	k_mutex_unlock(&admin_mutex);
+}
+
 static void pair_console_command(char *line)
 {
 	if (strcmp(line, "help") == 0) {
-		printk("USB pairing: status | discover | pair P:.. R:.. | clear-pair\n");
+		printk("USB pairing: status | discover | pair P:.. R:.. | clear-pair | admin-key\n");
+		return;
+	}
+	if (strcmp(line, "admin-key") == 0) {
+		configure_admin_key();
 		return;
 	}
 	if (strcmp(line, "status") == 0) {
@@ -2053,12 +2577,7 @@ static void pair_console_command(char *line)
 		return;
 	}
 	if (strcmp(line, "discover") == 0) {
-		if (pins_ready || atomic_get(&discovery_mode)) return;
-		atomic_set(&discovery_mode, 1);
-		create_advertising_sets();
-		start_advertising();
-		start_scan();
-		printk("[PAIR] Enrollment ON. All output blocked. Pair only the intended headset.\n");
+		(void)begin_enrollment();
 		return;
 	}
 	if (strncmp(line, "pair ", 5) == 0) {
@@ -2076,40 +2595,11 @@ static void pair_console_command(char *line)
 			printk("[PAIR] Invalid or identical pins. Use stable P: or R: identity addresses.\n");
 			return;
 		}
-		uint8_t data[TS_PAIR_BLOB_SIZE];
-		if (!ts_pair_encode(&v, &h, data)) return;
-		int err = settings_save_one("ts_pair/pins", data, sizeof(data));
-		if (err) {
-			printk("[PAIR] Save failed (%d); no authorization granted.\n", err);
-			return;
-		}
-		printk("[PAIR] Saved. Restarting into locked mode.\n");
-		k_msleep(300);
-		sys_reboot(SYS_REBOOT_COLD);
+		(void)store_pair_and_reboot(&v, &h);
 		return;
 	}
 	if (strcmp(line, "clear-pair") == 0) {
-		/* Do not change routing while a vest or active game is connected. */
-		k_mutex_lock(&state_mutex, K_FOREVER);
-		bool busy = tg_conn || is_connected_to_truegear || tg_connecting || do_connect;
-		k_mutex_unlock(&state_mutex);
-		if (busy || conn_suit || conn_arm_l || conn_arm_r) {
-			printk("[PAIR] Disconnect/power off the vest and headset first.\n");
-			return;
-		}
-		int err = settings_delete("ts_pair/pins");
-		if (err) {
-			printk("[PAIR] Delete failed (%d).\n", err);
-			return;
-		}
-		/* Revoke all old headset bonds, including separate sleeve identities. */
-		for (uint8_t id = 0; id < ID_COUNT; id++) {
-			err = bt_unpair(id, NULL);
-			if (err) printk("[PAIR] Bond removal id %u failed (%d)\n", id, err);
-		}
-		printk("[PAIR] Cleared. Restarting into unconfigured mode.\n");
-		k_msleep(300);
-		sys_reboot(SYS_REBOOT_COLD);
+		(void)clear_pair_and_reboot();
 		return;
 	}
 	printk("[PAIR] Unknown command. Type help.\n");
@@ -2184,6 +2674,7 @@ int main(void)
 		printk("[NVS] settings_load failed (%d)\n", err);
 		return 0;
 	}
+	admin_crypto_ready = psa_crypto_init() == PSA_SUCCESS;
 	if (!create_local_identities()) {
 		printk("[PAIR] Could not initialize separate identities; stopping.\n");
 		return 0;
@@ -2213,17 +2704,18 @@ int main(void)
 	err = bt_gatt_authorization_cb_register(&gatt_auth_cb);
 	if (err) { printk("[GATT] authorization_cb_register failed (%d)\n", err); return 0; }
 
-	if (pins_ready) {
-		create_advertising_sets();
-		start_advertising();
-	}
+	if (pins_ready) create_advertising_sets();
 	start_scan();
 
 	printk("[SYSTEM] Server & Client initialized. Starting main loop.\n");
 	last_status_check_time = k_uptime_get_32();
+	sync_admin_advertising();
 
 	while (1) {
 		poll_pair_console();
+		process_admin_commands();
+		sync_host_availability();
+		publish_battery_updates();
 
 		bool l_do_connect = false;
 		bt_addr_le_t l_addr;
@@ -2321,7 +2813,11 @@ int main(void)
 		/* No automatic EMS test at connection time. */
 
 		uint32_t current_ms = k_uptime_get_32();
-
+		static uint32_t last_admin_adv;
+		if (current_ms - last_admin_adv >= 1000U) {
+			last_admin_adv = current_ms;
+			sync_admin_advertising();
+		}
 		if ((current_ms - last_status_check_time) >= STATUS_INTERVAL_MS) {
 			last_status_check_time = current_ms;
 			if (pins_ready || atomic_get(&discovery_mode)) {

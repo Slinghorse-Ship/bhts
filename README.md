@@ -32,6 +32,15 @@ The paired firmware is experimental. It was successfully built with nRF Connect 
 
 The inherited bridge parses the 40 motor positions, but currently uses a shared maximum intensity for active motors in its TrueGear output. It does not claim per-motor intensity fidelity, full bHaptics Player settings, independent sleeve battery reporting, device-side Audio-to-Haptics, or X40 firmware updating. See the [SenseShift motor decoder](https://github.com/senseshift/senseshift-firmware/blob/fca2e5e6dfcb38a6103161f488f718262f49efee/lib/bhaptics/senseshift/bh/encoding.hpp) for the open-source protocol reference. Those differences and hardware validation are separate from the fixed-pairing feature.
 
+## Development candidate: X40 telemetry and Configuration (BLE)
+
+[Download v3.1-paired-x40-dev2 UF2](docs/firmware/V3/nrf52/trueshifter_v3.1-paired-x40-dev2_nrf52840.uf2). The previous v3.1-paired UF2 remains available above.
+
+- The X40 game connection is available only while its assigned physical vest is ready. Battery information is estimated from valid TrueGear voltage reports; an unknown sample uses a 50% compatibility placeholder, not a measured value.
+- Use the web installer's **Configuration (BLE)** on a supported PC to read the Nano status and change vest vibration scale or deliberately enroll its specific headset and vest. First obtain a unique private management code from USB using `admin-key`. This separate authenticated management connection cannot send game or EMS commands. The saved headset remains the only game client.
+- Initial flashing and firmware updates still use USB UF2; this is wireless configuration, not wireless compilation or flashing.
+- This is a compiled, host-tested development candidate, not a physical Nano test or complete X40 emulation. Independent simultaneous per-motor intensity fidelity remains an open item. Do not put an experimental setup into service without bench verification.
+
 ## Credits and license
 
 This fork extends **[Pawel11223's original TrueShifter](https://github.com/Pawel11223/TrueShifter)**. The underlying bridge is based on the reverse-engineering work of the **[SenseShift](https://github.com/senseshift/)** project.

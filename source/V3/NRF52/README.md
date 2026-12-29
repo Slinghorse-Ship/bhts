@@ -111,3 +111,60 @@ only on the bench, with EMS electrodes disconnected:
 The USB installer command flow and exact UF2 were also checked using a mocked Web Serial interface (`node source/V3/NRF52/tests/web_installer_test.mjs` from the repository root). A real browser-to-board serial test remains outstanding.
 
 The current paired UF2 is [available here](../../../docs/firmware/V3/nrf52/trueshifter_v3.1-paired_nrf52840.uf2). The upstream original UF2 is unchanged.
+
+
+## X40 development candidate: v3.1-paired-x40-dev2
+
+The candidate adds role-separated battery estimates and an operational availability
+check (the bridge disconnects game clients when its assigned vest is lost).
+Independent motor intensities are still reduced by the inherited output mapping;
+do not infer 1:1 X40 fidelity from these improvements.
+
+### Configuration (BLE)
+
+Flash the development UF2 over USB and obtain this board's 128-bit management
+code using the USB `admin-key` command. The admin role advertises separately as
+`TS Admin XXXX`. Open the HTTPS installer in a Web Bluetooth-capable browser
+such as Chrome or Edge, enter the private code, select the matching Nano and
+authenticate. Do not share the code. The key stays local; the encrypted BLE
+link exchanges a fresh HMAC challenge/proof. This is not MITM-authenticated
+Bluetooth pairing or a certified security design.
+
+Read status, adjust the vest vibration scale, or explicitly clear/enroll/save
+the two peer identities. Clearing requires the vest and game clients to be
+disconnected. No motor or EMS output command is accepted by the management
+role. Identity changes must be verified by reconnecting after the restart.
+The setup role does not replace USB flashing. Initial code provisioning requires
+physical USB access. The previous UF2 remains available, and no new board has
+been physically tested.
+
+Candidate build: SDK v3.4.1 / Zephyr 4.4.2, flash 270,468 bytes, RAM 73,716
+bytes, UF2 541,184 bytes. SHA-256
+`0113f7fe267ccb8bba5a6482312d398e2abc7dc149b9bc2fd2a80b7ade8dcba9`.
+Host checks: pairing policy, X40 telemetry, admin command policy, mocked USB
+installer and mocked Web Bluetooth challenge/management flow. The browser
+mock does not verify actual Web Bluetooth pairing, GATT roles, or firmware
+behavior. Test these physically on an unoccupied vest with EMS disconnected.
+
+### Direct ME01 bench observations
+
+A standalone BLE client (no TrueGear Player) connected to a ME01 and sent
+only the existing TrueShifter vibration packet type, with EMS electrodes
+disconnected. Individual motors in the four zones were identified: mask
+0x8000 in group 1 was front left, group 2 back left, group 3 back right,
+and group 4 front right. These observations locate one motor per zone,
+not all 40 motor indices.
+
+Two overlapping vibration requests with different durations (1/2 seconds
+and then 4/8 seconds with 150 ms between packets) produced a longer rear
+vibration according to the tester. Swapping the requested levels while
+keeping both durations equal produced a clear change at the front; perceived
+rear strength differed due to the body location. These are subjective
+observations, not measured waveforms or full independent intensity validation.
+
+The [official TrueGear developer FAQ](https://truegear.cn/developer)
+recommends spacing effects more than 100 ms apart and reducing effects
+with more than seven tracks to avoid a stuck vibration. A rapid-output
+translator for all 40 independently varying X40 motors has not been
+validated. The current candidate keeps the existing shared-intensity
+output mapping; do not claim 1:1 fidelity.
