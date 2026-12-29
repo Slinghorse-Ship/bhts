@@ -89,8 +89,13 @@ cc -std=c11 -Wall -Wextra -Werror -pedantic tests/pairing_policy_test.c -o /tmp/
 /tmp/pairing_policy_test
 ```
 
-A complete nRF Connect SDK firmware build and physical two-set test are still
-required. Do not treat the host tests as firmware validation. First verify
+The nRF Connect SDK v3.4.1 / Zephyr 4.4.2 firmware build succeeded on
+2026-12-29 for `promicro_nrf52840/nrf52840/uf2`. Linked application: FLASH
+261,848 bytes, RAM 69,832 bytes; UF2 523,776 bytes, family 0xADA52840,
+SHA-256 `ad554317d2c11690e9df29065742a7369f6aeaa2d5309d8036114b1c1828a62a`.
+The UF2 block layout was checked against the upstream UF2 (same start address
+0x1000 and family). The physical two-set test is still required. Do not treat
+a successful build as device validation. First verify
 only on the bench, with EMS electrodes disconnected:
 - unconfigured/enrollment mode cannot connect to a vest or forward commands;
 - each board has three different local identities; all six remain distinct
