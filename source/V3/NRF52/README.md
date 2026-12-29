@@ -204,3 +204,49 @@ standalone client are separate from nRF52840 Pro Micro Nano compatibility.
 
 Reference: [SenseShift X40 motor layout](https://github.com/senseshift/senseshift-firmware/blob/fca2e5e6dfcb38a6103161f488f718262f49efee/lib/bhaptics/senseshift/bh/devices.hpp).
 The four tested zone positions agree with the order in that layout.
+
+
+## Development candidate: v3.1-paired-x40-dev3
+
+Direct ME01 vibration-only test: a strong central motor (X40 index 4)
+and three weaker neighbors (indices 2, 5, 6), each two seconds with
+150 ms between packets, were distinguishable to the tester. The stronger
+point and weaker surroundings were perceived. This validates the principle
+of separate intensity groups using the inherited BLE vibration command,
+not exact physical amplitude, sub-150 ms timing, or all forty physical
+positions separately. Reproduce the bounded `cluster` case in the standalone
+bench tool only on an unoccupied vest with EMS physically disconnected.
+
+Firmware candidate dev3:
+- Each valid motor write is decoded independently; the vest no longer uses
+  the legacy sleeve buffer. Short zero-offset payloads zero-fill other positions.
+- All active motor masks are kept. Up to two distinct nonzero input
+  intensity levels are retained exactly at the input grouping stage; if
+  there are more, a weighted squared-error two-group approximation is used.
+  The existing vest scale and TrueGear intensity conversion apply to each group.
+- Stronger group is sent first; the two native vibration packets are spaced
+  by at least 150 ms, with a bounded 200 ms duration for multi-group effects
+  (150 ms for single-group effects). Thus the later group starts later and
+  the timing is not equivalent to an instantaneous X40 frame. Rapid updates
+  supersede unsent old groups, so weak groups can be omitted during fast
+  changes instead of replaying obsolete effects.
+- A generation/connection epoch protects against discarding a newer snapshot;
+  advance only after BLE enqueue success, no stale replay after disconnection.
+  A nonzero snapshot older than 300 ms is discarded. Local enqueue success
+  is not a hardware acknowledgement. This has separate host-side tests.
+- No changes to the inherited EMS mapping or stimulation parameters. The
+  previously removed connection-time EMS test stays disabled.
+
+The firmware was compiled with SDK v3.4.1 / Zephyr 4.4.2 (flash 270,880 bytes,
+RAM 73,716 bytes, UF2 542,208 bytes). SHA-256:
+`f3eb43bbe0630c48b1febf851329dbcff442f16bc9e895104216c2b70a770dbd`.
+The previous v3.1-paired and dev2 binaries are retained. This is a new,
+explicit experimental candidate with **no physical Nano or real Quest game
+verification**. The official SDK supports independent motors, but the
+TrueGear protocol and conservative spacing limit this implementation to
+two intensity groups per snapshot. Do not claim full X40 emulation.
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror -pedantic tests/x40_motor_queue_test.c -o /tmp/x40_motor_queue_test
+/tmp/x40_motor_queue_test
+```

@@ -49,8 +49,8 @@ def analyze(payload):
 
 def frame(motors, level, duration_ms):
     """Build only a conservative, finite vibration-only bench request."""
-    if len(motors) not in (1, 2) or len(set(motors)) != len(motors):
-        raise ValueError("Bench permits one or two distinct motors")
+    if len(motors) not in (1, 2, 3, 4) or len(set(motors)) != len(motors):
+        raise ValueError("Bench permits at most four distinct motors")
     if not isinstance(level, int) or not 0 < level <= 35:
         raise ValueError("Bench level must be 1..35")
     if duration_ms not in (150, 1000, 2000, 4000, 8000):
@@ -67,6 +67,7 @@ def frame(motors, level, duration_ms):
 CASES = {
     "map": tuple(((i,), 28, 150, 2000) for i in (0, 10, 20, 30)),
     "equal": (((0, 30), 28, 150, 400),),
+    "cluster": (((4,), 35, 2000, MIN_SPACING_MS), ((2, 5, 6), 15, 2000, 2400)),
     "duration": (((0,), 20, 4000, MIN_SPACING_MS), ((20,), 20, 8000, 8500)),
     "level-a": (((0,), 15, 4000, MIN_SPACING_MS), ((20,), 35, 4000, 4500)),
     "level-b": (((0,), 35, 4000, MIN_SPACING_MS), ((20,), 15, 4000, 4500)),

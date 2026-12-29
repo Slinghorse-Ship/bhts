@@ -20,6 +20,7 @@
 #include <string.h>
 #include "pairing_policy.h"
 #include "x40_telemetry.h"
+#include "x40_motor_queue.h"
 #include "admin_policy.h"
 #include <zephyr/random/random.h>
 #include <psa/crypto.h>
@@ -28,7 +29,7 @@
  * Version / hardware
  * ========================================================================== */
 
-#define TRUESHIFTER_VERSION  "3.1-paired-x40-dev2"
+#define TRUESHIFTER_VERSION  "3.1-paired-x40-dev3"
 #define TRUESHIFTER_HARDWARE "nRF52840"
 
 #define ID_SUIT  0
@@ -65,20 +66,6 @@ static struct bt_uuid_128 ts_char_config_uuid = BT_UUID_INIT_128(BH_UUID_ENCODE(
  * bHaptics -> TrueGear mapping
  * ========================================================================== */
 
-static const uint8_t bh_to_tg_group[40] = {
-	1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-	2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
-	3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
-	4, 4, 4, 4, 4, 4, 4, 4, 4, 4
-};
-
-static const uint16_t bh_to_tg_mask[40] = {
-	0x8000, 0x0400, 0x4000, 0x0200, 0x2000, 0x0100, 0x1000, 0x0080, 0x0800, 0x0040,
-	0x8000, 0x0400, 0x4000, 0x0200, 0x2000, 0x0100, 0x1000, 0x0080, 0x0800, 0x0040,
-	0x8000, 0x0400, 0x4000, 0x0200, 0x2000, 0x0100, 0x1000, 0x0080, 0x0800, 0x0040,
-	0x8000, 0x0400, 0x4000, 0x0200, 0x2000, 0x0100, 0x1000, 0x0080, 0x0800, 0x0040
-};
-
 /* ==========================================================================
  * Shared state + mutexes
  * ========================================================================== */
@@ -90,9 +77,8 @@ static K_MUTEX_DEFINE(config_mutex);
 #define MOTOR_COUNT 40
 #define ARM_MOTOR_COUNT 3
 
-static uint8_t current_motor_state[MOTOR_COUNT];
-static uint8_t last_sent_motor_state[MOTOR_COUNT];
-static bool has_new_data;
+static struct ts_x40_queue vest_queue;
+static uint32_t last_vibration_attempt;
 
 static uint32_t last_send_time;
 static uint32_t last_status_check_time;
@@ -1047,7 +1033,6 @@ static ssize_t bh_motor_write(struct bt_conn *conn, const struct bt_gatt_attr *a
 		return BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);
 	}
 
-	memcpy(&motor_raw[offset], buf, len);
 	uint16_t filled = offset + len;
 
 	diag.last_attr = attr->handle;
@@ -1058,6 +1043,7 @@ static ssize_t bh_motor_write(struct bt_conn *conn, const struct bt_gatt_attr *a
 	memcpy(diag.last_raw, buf, MIN(len, sizeof(diag.last_raw)));
 
 	if (conn_is_arm(conn)) {
+		memcpy(&motor_raw[offset], buf, len);
 		handle_arm_write(conn, motor_raw, filled);
 		return len;
 	}
@@ -1065,27 +1051,20 @@ static ssize_t bh_motor_write(struct bt_conn *conn, const struct bt_gatt_attr *a
 	diag.motor_writes++;
 	diag.motor_bytes += len;
 
+	uint8_t levels[TS_X40_MOTORS];
+	if (offset != 0) return BT_GATT_ERR(BT_ATT_ERR_INVALID_OFFSET);
+	if (!ts_x40_decode(buf, len, levels)) return BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);
 	k_mutex_lock(&motor_mutex, K_FOREVER);
-	memset(current_motor_state, 0, sizeof(current_motor_state));
-
-	for (uint16_t i = 0; i < filled; i++) {
-		uint8_t byte = motor_raw[i];
-		uint8_t m1 = (byte >> 4) & 0x0F;
-		uint8_t m2 = byte & 0x0F;
-
-		current_motor_state[i * 2] = (m1 * 100) / 15;
-		current_motor_state[i * 2 + 1] = (m2 * 100) / 15;
+	if (conn != conn_suit || !vest_ready_now()) {
+		k_mutex_unlock(&motor_mutex);
+		return BT_GATT_ERR(BT_ATT_ERR_UNLIKELY);
 	}
-
 	int mx = 0;
-	for (int i = 0; i < MOTOR_COUNT; i++) {
-		if (current_motor_state[i] > mx) {
-			mx = current_motor_state[i];
-		}
+	for (unsigned i = 0; i < TS_X40_MOTORS; i++) {
+		if (levels[i] > mx) mx = levels[i];
 	}
 	diag.decode_max = (uint32_t)mx;
-
-	has_new_data = true;
+	ts_x40_publish(&vest_queue, levels, k_uptime_get_32());
 	k_mutex_unlock(&motor_mutex);
 
 	if (diag.motor_writes <= 3 || (diag.motor_writes % 50) == 0) {
@@ -1623,10 +1602,14 @@ static uint8_t discover_func(struct bt_conn *conn, const struct bt_gatt_attr *at
 		struct bt_gatt_chrc *chrc = attr->user_data;
 
 		if (!bt_uuid_cmp(chrc->uuid, &bh_char_motor_uuid.uuid)) {
+			k_mutex_lock(&state_mutex, K_FOREVER);
 			tg_rx_handle = chrc->value_handle;
+			k_mutex_unlock(&state_mutex);
 			printk("[CLIENT] RX handle 0x%04x\n", tg_rx_handle);
 		} else if (!bt_uuid_cmp(chrc->uuid, &bh_char_serial_uuid.uuid)) {
+			k_mutex_lock(&state_mutex, K_FOREVER);
 			tg_tx_handle = chrc->value_handle;
+			k_mutex_unlock(&state_mutex);
 			printk("[CLIENT] TX handle 0x%04x\n", tg_tx_handle);
 		}
 	}
@@ -1658,84 +1641,37 @@ static void start_discovery(struct bt_conn *conn)
 
 static int send_raw_frame(const uint8_t *frame)
 {
-	if (!pins_ready || atomic_get(&discovery_mode) || tg_conn == NULL || tg_rx_handle == 0U ||
-	    !match_peer(&pinned_vest, bt_conn_get_dst(tg_conn))) {
+	if (!pins_ready || atomic_get(&discovery_mode)) return -ENOTCONN;
+	k_mutex_lock(&state_mutex, K_FOREVER);
+	struct bt_conn *target = (is_connected_to_truegear && tg_conn && tg_rx_handle) ? bt_conn_ref(tg_conn) : NULL;
+	uint16_t handle = tg_rx_handle;
+	k_mutex_unlock(&state_mutex);
+	if (!target) return -ENOTCONN;
+	if (!match_peer(&pinned_vest, bt_conn_get_dst(target))) {
+		bt_conn_unref(target);
 		return -ENOTCONN;
 	}
-
-	int err = bt_gatt_write_without_response(tg_conn, tg_rx_handle, frame, 20, false);
+	int err = bt_gatt_write_without_response(target, handle, frame, 20, false);
+	bt_conn_unref(target);
 	if (err) {
 		diag.send_fail++;
 		printk("[CLIENT] write failed (%d)\n", err);
 	} else {
 		diag.send_ok++;
 	}
-
 	return err;
 }
 
-static void translate_and_send_to_truegear(const uint8_t *motor_data)
+static int translate_and_send_to_truegear(const struct ts_x40_snapshot *snapshot)
 {
-	if (tg_conn == NULL || tg_rx_handle == 0U) {
-		diag.skip_no_tg++;
-		return;
-	}
-
-	bool connected;
-	k_mutex_lock(&state_mutex, K_FOREVER);
-	connected = is_connected_to_truegear;
-	k_mutex_unlock(&state_mutex);
-
-	if (!connected) {
-		diag.skip_not_conn++;
-		return;
-	}
-
 	uint8_t local_intensity;
 	k_mutex_lock(&config_mutex, K_FOREVER);
 	local_intensity = vest_intensity;
 	k_mutex_unlock(&config_mutex);
-
-	uint16_t duration_millis = 150;
-	uint8_t frame[20] = { 0 };
-
-	frame[0] = 0x68; frame[1] = 0x68;
-	frame[2] = 0x01; frame[3] = 0x01;
-	frame[7] = (duration_millis >> 8) & 0xFF;
-	frame[8] = duration_millis & 0xFF;
-
-	int max_intens = 0;
-	uint16_t group1 = 0, group2 = 0, group3 = 0, group4 = 0;
-
-	for (int i = 0; i < MOTOR_COUNT; i++) {
-		if (motor_data[i] > max_intens) {
-			max_intens = motor_data[i];
-		}
-		if (motor_data[i] > 0) {
-			uint8_t target_group = bh_to_tg_group[i];
-			uint16_t target_mask = bh_to_tg_mask[i];
-
-			if (target_group == 1) group1 |= target_mask;
-			else if (target_group == 2) group2 |= target_mask;
-			else if (target_group == 3) group3 |= target_mask;
-			else if (target_group == 4) group4 |= target_mask;
-		}
-	}
-
-	int intensity = (max_intens * (int)local_intensity * 127) / 10000;
-	if (intensity > 255) intensity = 255;
-	if (intensity < 0) intensity = 0;
-
-	frame[9] = (uint8_t)intensity;
-	frame[10] = (uint8_t)intensity;
-	frame[11] = (group1 >> 8) & 0xFF; frame[12] = group1 & 0xFF;
-	frame[13] = (group2 >> 8) & 0xFF; frame[14] = group2 & 0xFF;
-	frame[15] = (group3 >> 8) & 0xFF; frame[16] = group3 & 0xFF;
-	frame[17] = (group4 >> 8) & 0xFF; frame[18] = group4 & 0xFF;
-	frame[19] = 0x16;
-
+	uint8_t frame[20];
+	ts_x40_encode(snapshot, local_intensity, frame);
 	diag.send_attempts++;
-	send_raw_frame(frame);
+	return send_raw_frame(frame);
 }
 
 #if TG_TEST_VIBRATION
@@ -1889,6 +1825,7 @@ static bool connect_to_truegear(const bt_addr_le_t *addr)
 
 	k_mutex_lock(&state_mutex, K_FOREVER);
 	tg_connecting = false;
+	if (!err) tg_conn = new_conn;
 	k_mutex_unlock(&state_mutex);
 
 	if (err) {
@@ -1897,7 +1834,6 @@ static bool connect_to_truegear(const bt_addr_le_t *addr)
 		return false;
 	}
 
-	tg_conn = new_conn;
 	return true;
 }
 
@@ -1914,10 +1850,11 @@ static void connected(struct bt_conn *conn, uint8_t conn_err)
 
 	if (conn_err) {
 		printk("Failed to connect to %s (%u)\n", addr_str, conn_err);
-		if (conn == tg_conn) {
-			bt_conn_unref(tg_conn);
-			tg_conn = NULL;
-		}
+		k_mutex_lock(&state_mutex, K_FOREVER);
+		bool target_failed = conn == tg_conn;
+		if (target_failed) tg_conn = NULL;
+		k_mutex_unlock(&state_mutex);
+		if (target_failed) bt_conn_unref(conn);
 		start_scan();
 		return;
 	}
@@ -2020,31 +1957,31 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
 		return;
 	}
 	k_mutex_unlock(&admin_mutex);
-	if (conn == tg_conn) {
-		printk("[CLIENT] TrueGear disconnected\n");
-		k_mutex_lock(&state_mutex, K_FOREVER);
+	k_mutex_lock(&state_mutex, K_FOREVER);
+	bool target_lost = conn == tg_conn;
+	if (target_lost) {
 		is_connected_to_truegear = false;
 		memset(&battery_state, 0, sizeof(battery_state));
 		battery_pending = 0;
-		k_mutex_unlock(&state_mutex);
-		k_mutex_lock(&motor_mutex, K_FOREVER);
-		memset(current_motor_state, 0, sizeof(current_motor_state));
-		memset(last_sent_motor_state, 0, sizeof(last_sent_motor_state));
-		has_new_data = false;
-		tx_stage = TX_IDLE;
-		k_mutex_unlock(&motor_mutex);
 		tg_rx_handle = 0;
 		tg_tx_handle = 0;
-		bt_conn_unref(tg_conn);
 		tg_conn = NULL;
+	}
+	k_mutex_unlock(&state_mutex);
+	if (target_lost) {
+		printk("[CLIENT] TrueGear disconnected\n");
+		k_mutex_lock(&motor_mutex, K_FOREVER);
+		ts_x40_reset(&vest_queue);
+		tx_stage = TX_IDLE;
+		k_mutex_unlock(&motor_mutex);
+		bt_conn_unref(conn);
 		return;
 	}
 
 	if (conn == conn_suit) {
 		printk("[ID] SUIT disconnected.\n");
 		k_mutex_lock(&motor_mutex, K_FOREVER);
-		memset(current_motor_state, 0, sizeof(current_motor_state));
-		has_new_data = true;
+		ts_x40_stop(&vest_queue, k_uptime_get_32());
 		k_mutex_unlock(&motor_mutex);
 		bt_conn_unref(conn_suit);
 		conn_suit = NULL;
@@ -2748,15 +2685,14 @@ int main(void)
 				enum tx_stage st;
 				uint8_t local_ems[20];
 				uint8_t wake_frame[20];
-				uint8_t local_copy[MOTOR_COUNT];
+				struct ts_x40_snapshot snapshot;
 				bool have_motor = false;
 
 				k_mutex_lock(&motor_mutex, K_FOREVER);
 				st = tx_stage;
 				memcpy(local_ems, ems_frame, sizeof(local_ems));
-				if (st == TX_IDLE && has_new_data) {
-					memcpy(local_copy, current_motor_state, sizeof(local_copy));
-					have_motor = true;
+				if (st == TX_IDLE && now - last_vibration_attempt >= TS_X40_GROUP_SPACING_MS) {
+					have_motor = ts_x40_snapshot(&vest_queue, now, &snapshot);
 				}
 				k_mutex_unlock(&motor_mutex);
 
@@ -2778,32 +2714,15 @@ int main(void)
 					k_mutex_unlock(&motor_mutex);
 					last_send_time = now;
 				} else if (have_motor) {
-					bool state_changed = false;
-					bool is_all_zero = true;
-
-					for (int i = 0; i < MOTOR_COUNT; i++) {
-						if (local_copy[i] != last_sent_motor_state[i]) {
-							state_changed = true;
-						}
-						if (local_copy[i] > 0) is_all_zero = false;
-					}
-
-					bool should_send = false;
-					if (state_changed) should_send = true;
-					else if (!is_all_zero && ((now - last_send_time) >= SEND_REFRESH_MS)) {
-						should_send = true;
-					}
-
-					if (should_send) {
-						translate_and_send_to_truegear(local_copy);
-						k_mutex_lock(&motor_mutex, K_FOREVER);
-						memcpy(last_sent_motor_state, local_copy, sizeof(local_copy));
-						has_new_data = false;
-						k_mutex_unlock(&motor_mutex);
+					k_mutex_lock(&motor_mutex, K_FOREVER);
+					bool current = ts_x40_current(&vest_queue, &snapshot);
+					k_mutex_unlock(&motor_mutex);
+					if (current) {
+						int err_vest = translate_and_send_to_truegear(&snapshot);
+						last_vibration_attempt = now;
 						last_send_time = now;
-					} else {
 						k_mutex_lock(&motor_mutex, K_FOREVER);
-						has_new_data = false;
+						ts_x40_complete(&vest_queue, &snapshot, err_vest == 0);
 						k_mutex_unlock(&motor_mutex);
 					}
 				}

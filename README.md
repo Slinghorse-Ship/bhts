@@ -41,6 +41,12 @@ The inherited bridge parses the 40 motor positions, but currently uses a shared 
 - Initial flashing and firmware updates still use USB UF2; this is wireless configuration, not wireless compilation or flashing.
 - This is a compiled, host-tested development candidate, not a physical Nano test or complete X40 emulation. Independent simultaneous per-motor intensity fidelity remains an open item. Do not put an experimental setup into service without bench verification.
 
+## Development candidate: two vibration intensity groups (dev3)
+
+[Download v3.1-paired-x40-dev3 UF2](docs/firmware/V3/nrf52/trueshifter_v3.1-paired-x40-dev3_nrf52840.uf2).
+
+The direct ME01 test confirmed a stronger individual motor and three weaker adjacent motors, using two vibration-only BLE packets and no TrueGear Player. The new firmware candidate groups motors by input intensity instead of using the global maximum for every active motor. One or two distinct nonzero input levels are preserved; larger sets are approximated to two levels. The conservative 150 ms packet spacing means short effects and rapid changes do **not** have 1:1 timing. The firmware now also retains newer motor data during an in-flight send and only advances when the BLE write is accepted locally. This candidate is compiled and host-tested, not yet tested on a physical Nano. The previous two UF2 downloads remain available.
+
 ## Credits and license
 
 This fork extends **[Pawel11223's original TrueShifter](https://github.com/Pawel11223/TrueShifter)**. The underlying bridge is based on the reverse-engineering work of the **[SenseShift](https://github.com/senseshift/)** project.
