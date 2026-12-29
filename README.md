@@ -23,7 +23,7 @@ Quest B  <->  Nano B  <->  TrueGear B
 **[Download v3.1-paired UF2 (nRF52840)](docs/firmware/V3/nrf52/trueshifter_v3.1-paired_nrf52840.uf2)**
 
 - Target: Pro Micro / nice!nano compatible nRF52840 with the supported UF2 bootloader.
-- Use the [Web Installer source](docs/index.html) for the firmware download and USB commissioning interface. When GitHub Pages is enabled for this fork's `docs` folder, the same interface is hosted there.
+- Open the [Web Installer](https://slinghorse-ship.github.io/bhts/) for the firmware download and USB commissioning interface ([source](docs/index.html)).
 - See [detailed setup and build instructions](source/V3/NRF52/README.md) for using USB enrollment, identifying stable BLE peer addresses, verifying the pairing and resetting it intentionally.
 
 The paired firmware is experimental. It was successfully built with nRF Connect SDK v3.4.1 / Zephyr 4.4.2, and the host-side pairing policy tests passed. Real two-headset and vest interoperability, including private-address resolution and simultaneous reconnects, still requires a bench test. It is not a complete or certified implementation of all bHaptics X40 behavior. Leave EMS electrodes disconnected during commissioning and verification. Do not use unverified configurations on a person.
