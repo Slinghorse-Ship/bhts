@@ -168,3 +168,39 @@ with more than seven tracks to avoid a stuck vibration. A rapid-output
 translator for all 40 independently varying X40 motors has not been
 validated. The current candidate keeps the existing shared-intensity
 output mapping; do not claim 1:1 fidelity.
+
+### Reproduce the direct BLE experiment (no Player)
+
+The repository includes [`tools/x40_bench.py`](../../../tools/x40_bench.py),
+an independent PC-side test utility. Offline analysis requires only Python,
+and preserves all 40 raw nibble intensities in distinct level groups:
+
+```sh
+python tools/x40_bench.py plan 123456789abcdef0000000000000000000000000
+python -m unittest discover -s tools -p 'test_x40_bench.py'
+```
+
+This example has 15 nonzero levels and would require 2.1 seconds to start
+all groups at the conservative 150 ms spacing. That is not equivalent to
+an instantaneous X40 frame. The offline result is not transmitted.
+
+Optional physical tests require Bleak (`python -m pip install bleak`).
+Switch off the official Player, use an unoccupied bench vest with EMS
+physically disconnected, and replace the example name with the actual
+advertised device name. Never use these experimental effects on a person.
+
+```sh
+python tools/x40_bench.py probe --name "YOUR_VEST_NAME"
+python tools/x40_bench.py bench --name "YOUR_VEST_NAME" --case map --unoccupied-ems-disconnected
+python tools/x40_bench.py bench --name "YOUR_VEST_NAME" --case duration --unoccupied-ems-disconnected
+```
+
+The test tool only sends a small fixed set of bounded vibration-only
+requests. Arbitrary X40 frames remain offline; no EMS output, automatic
+device selection, or arbitrary write is implemented. Shut the vest off
+if vibration persists unexpectedly. The probe verifies expected GATT
+services without sending a vibration command. Physical tests of the
+standalone client are separate from nRF52840 Pro Micro Nano compatibility.
+
+Reference: [SenseShift X40 motor layout](https://github.com/senseshift/senseshift-firmware/blob/fca2e5e6dfcb38a6103161f488f718262f49efee/lib/bhaptics/senseshift/bh/devices.hpp).
+The four tested zone positions agree with the order in that layout.
