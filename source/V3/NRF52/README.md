@@ -250,3 +250,53 @@ two intensity groups per snapshot. Do not claim full X40 emulation.
 cc -std=c11 -Wall -Wextra -Werror -pedantic tests/x40_motor_queue_test.c -o /tmp/x40_motor_queue_test
 /tmp/x40_motor_queue_test
 ```
+
+
+## Development candidate: v3.1-paired-x40-dev4
+
+Public TrueGear SDK behavior suggested bundling multiple existing
+vibration frames into one write. The independently implemented BLE
+client directly verified the following on an ME01 with EMS disconnected:
+
+- Two separate vibration tracks in a single 40-byte write: distinct
+  four- and eight-second durations, simultaneous onset reported.
+- Three different intensities/durations in a single 60-byte write:
+  the tester confirmed the ordered durations and simultaneous effect.
+- Six distinct intensity/duration tracks in a single 120-byte write:
+  all four regions were perceptible and the longest track was correctly
+  identified. Negotiated PC write capacity was 247 bytes. This is
+  subjective physical feedback, not calibrated motor amplitude measurement.
+
+dev4 negotiates the Nano-to-vest ATT MTU explicitly, then limits one batch
+to the smaller of the negotiated payload capacity and six whole tracks
+(120 bytes). Up to six distinct nonzero input levels are preserved
+exactly at grouping stage; for more levels a weighted least-squared-error
+partition approximates the input into the available number of groups.
+With a default 23-byte MTU, the previous shared-maximum behavior is a
+safe one-track fallback. The output scale is applied independently to
+each group. A batch uses the existing finite 150 ms vibration duration
+and no artificial delay between the groups. Enqueue success is local,
+not a vest acknowledgement. The generation/epoch queue still retains
+newer states on an in-flight write or write error, and drops stale data.
+
+The conservative inter-batch spacing remains 150 ms. Fast transitions
+can be coalesced and more than six input levels are not exactly reproduced;
+full 1:1 timing and all physical positions are not proven. The official
+[TrueGear developer FAQ](https://truegear.cn/developer) recommends more
+than 100 ms between effects and warns about effects with more than seven
+tracks. The firmware does not enable untested large batches or change
+the inherited EMS mapping.
+
+Reproduce the observed batches on an unoccupied bench vest with EMS
+physically disconnected, for example:
+
+```sh
+python tools/x40_bench.py bench --name "YOUR_VEST_NAME" --case batch6 --unoccupied-ems-disconnected
+python -m unittest discover -s tools -p 'test_x40_bench.py'
+```
+
+Candidate build: SDK v3.4.1 / Zephyr 4.4.2, flash 271,836 bytes, RAM 73,716
+bytes, UF2 543,744 bytes, SHA-256
+`eb2c5a8f653efb4b46185c045ef9e8a8f678870a6254f2f965e51575edbb2fe6`.
+The actual Nano's MTU negotiation and real Quest gameplay still require
+physical bench verification. Previous UF2 candidates remain available.

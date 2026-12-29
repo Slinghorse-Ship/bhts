@@ -1,5 +1,5 @@
 import unittest
-from x40_bench import analyze, frame, masks_for, CASES, MIN_SPACING_MS
+from x40_bench import analyze, frame, masks_for, CASES, MIN_SPACING_MS, BATCH_CASES, batch_payload
 
 
 class BenchTests(unittest.TestCase):
@@ -42,6 +42,15 @@ class BenchTests(unittest.TestCase):
                 frame(motors, level, duration)
         with self.assertRaises(ValueError):
             analyze(bytes(19))
+
+    def test_batch_payload(self):
+        for case, effects in BATCH_CASES.items():
+            p=batch_payload(case)
+            self.assertEqual(len(p),len(effects)*20)
+            self.assertLessEqual(len(p),120)
+            for i,(motors,level,duration) in enumerate(effects):
+                self.assertEqual(p[i*20:(i+1)*20],frame(motors,level,duration))
+        self.assertEqual(len(batch_payload("batch6")),120)
 
 
 if __name__ == "__main__":

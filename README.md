@@ -47,6 +47,12 @@ The inherited bridge parses the 40 motor positions, but currently uses a shared 
 
 The direct ME01 test confirmed a stronger individual motor and three weaker adjacent motors, using two vibration-only BLE packets and no TrueGear Player. The new firmware candidate groups motors by input intensity instead of using the global maximum for every active motor. One or two distinct nonzero input levels are preserved; larger sets are approximated to two levels. The conservative 150 ms packet spacing means short effects and rapid changes do **not** have 1:1 timing. The firmware now also retains newer motor data during an in-flight send and only advances when the BLE write is accepted locally. This candidate is compiled and host-tested, not yet tested on a physical Nano. The previous two UF2 downloads remain available.
 
+## Latest development candidate: bundled intensity groups (dev4)
+
+[Download v3.1-paired-x40-dev4 UF2](docs/firmware/V3/nrf52/trueshifter_v3.1-paired-x40-dev4_nrf52840.uf2).
+
+The ME01 directly accepted and played two, three, and six independent vibration tracks in a single Bluetooth characteristic write (40, 60 and 120 bytes, respectively). The dev4 candidate negotiates the vest's ATT MTU and encodes up to six distinct input intensity levels in one bounded write, with no artificial between-group delay. Larger sets use a weighted approximation to the negotiated capacity, and low MTU falls back to one shared level. Rapid updates are still coalesced with 150 ms batch spacing. This is a material advance toward X40 fidelity, not a complete or physically verified Nano/Quest implementation.
+
 ## Credits and license
 
 This fork extends **[Pawel11223's original TrueShifter](https://github.com/Pawel11223/TrueShifter)**. The underlying bridge is based on the reverse-engineering work of the **[SenseShift](https://github.com/senseshift/)** project.

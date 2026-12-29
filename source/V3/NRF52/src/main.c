@@ -29,7 +29,7 @@
  * Version / hardware
  * ========================================================================== */
 
-#define TRUESHIFTER_VERSION  "3.1-paired-x40-dev3"
+#define TRUESHIFTER_VERSION  "3.1-paired-x40-dev4"
 #define TRUESHIFTER_HARDWARE "nRF52840"
 
 #define ID_SUIT  0
@@ -1639,9 +1639,18 @@ static void start_discovery(struct bt_conn *conn)
  * Sending data to TrueGear
  * ========================================================================== */
 
-static int send_raw_frame(const uint8_t *frame)
+static uint16_t vest_mtu(void)
+{
+	k_mutex_lock(&state_mutex, K_FOREVER);
+	uint16_t mtu = (is_connected_to_truegear && tg_conn) ? bt_gatt_get_mtu(tg_conn) : 0;
+	k_mutex_unlock(&state_mutex);
+	return mtu;
+}
+
+static int send_raw_data(const uint8_t *frame, uint16_t len)
 {
 	if (!pins_ready || atomic_get(&discovery_mode)) return -ENOTCONN;
+	if (!len || len > TS_X40_MAX_BATCH_BYTES || len % 20U) return -EINVAL;
 	k_mutex_lock(&state_mutex, K_FOREVER);
 	struct bt_conn *target = (is_connected_to_truegear && tg_conn && tg_rx_handle) ? bt_conn_ref(tg_conn) : NULL;
 	uint16_t handle = tg_rx_handle;
@@ -1651,7 +1660,12 @@ static int send_raw_frame(const uint8_t *frame)
 		bt_conn_unref(target);
 		return -ENOTCONN;
 	}
-	int err = bt_gatt_write_without_response(target, handle, frame, 20, false);
+	uint16_t mtu = bt_gatt_get_mtu(target);
+	if (mtu < 23 || len > (uint16_t)(mtu - 3U)) {
+		bt_conn_unref(target);
+		return -EMSGSIZE;
+	}
+	int err = bt_gatt_write_without_response(target, handle, frame, len, false);
 	bt_conn_unref(target);
 	if (err) {
 		diag.send_fail++;
@@ -1662,16 +1676,22 @@ static int send_raw_frame(const uint8_t *frame)
 	return err;
 }
 
+static int send_raw_frame(const uint8_t *frame)
+{
+	return send_raw_data(frame, 20);
+}
+
 static int translate_and_send_to_truegear(const struct ts_x40_snapshot *snapshot)
 {
 	uint8_t local_intensity;
 	k_mutex_lock(&config_mutex, K_FOREVER);
 	local_intensity = vest_intensity;
 	k_mutex_unlock(&config_mutex);
-	uint8_t frame[20];
-	ts_x40_encode(snapshot, local_intensity, frame);
+	uint8_t frame[TS_X40_MAX_BATCH_BYTES];
+	size_t len = ts_x40_encode_batch(snapshot, local_intensity, vest_mtu(), frame);
+	if (!len) return -ENOTCONN;
 	diag.send_attempts++;
-	return send_raw_frame(frame);
+	return send_raw_data(frame, (uint16_t)len);
 }
 
 #if TG_TEST_VIBRATION
@@ -1841,6 +1861,20 @@ static bool connect_to_truegear(const bt_addr_le_t *addr)
  * Connection callbacks
  * ========================================================================== */
 
+static struct bt_gatt_exchange_params vest_mtu_params;
+
+static void vest_mtu_exchanged(struct bt_conn *conn, uint8_t err,
+			       struct bt_gatt_exchange_params *params)
+{
+	ARG_UNUSED(params);
+	k_mutex_lock(&state_mutex, K_FOREVER);
+	bool current = conn == tg_conn;
+	k_mutex_unlock(&state_mutex);
+	if (!current) return;
+	printk("[CLIENT] Vest ATT MTU: %u, exchange status %u\n", bt_gatt_get_mtu(conn), err);
+	start_discovery(conn);
+}
+
 static void connected(struct bt_conn *conn, uint8_t conn_err)
 {
 	char addr_str[BT_ADDR_LE_STR_LEN];
@@ -1872,7 +1906,12 @@ static void connected(struct bt_conn *conn, uint8_t conn_err)
 		}
 		printk("[CLIENT] TrueGear connected\n");
 		(void)bt_conn_le_param_update(conn, BT_LE_CONN_PARAM(6, 12, 0, 500));
-		start_discovery(conn);
+		vest_mtu_params.func = vest_mtu_exchanged;
+		int mtu_err = bt_gatt_exchange_mtu(conn, &vest_mtu_params);
+		if (mtu_err) {
+			printk("[CLIENT] MTU exchange unavailable (%d); using negotiated MTU.\n", mtu_err);
+			start_discovery(conn);
+		}
 		return;
 	}
 
@@ -2691,7 +2730,7 @@ int main(void)
 				k_mutex_lock(&motor_mutex, K_FOREVER);
 				st = tx_stage;
 				memcpy(local_ems, ems_frame, sizeof(local_ems));
-				if (st == TX_IDLE && now - last_vibration_attempt >= TS_X40_GROUP_SPACING_MS) {
+				if (st == TX_IDLE && now - last_vibration_attempt >= TS_X40_EFFECT_SPACING_MS) {
 					have_motor = ts_x40_snapshot(&vest_queue, now, &snapshot);
 				}
 				k_mutex_unlock(&motor_mutex);

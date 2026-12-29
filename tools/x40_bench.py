@@ -74,6 +74,25 @@ CASES = {
 }
 
 
+# Finite batches observed directly on an ME01. Entire 20-byte track frames
+# are concatenated; each batch is sent in one write only if the negotiated
+# characteristic capacity is large enough.
+BATCH_CASES = {
+    "batch2": (((0,), 20, 4000), ((20,), 20, 8000)),
+    "batch3": (((0,), 15, 1000), ((30,), 25, 2000), ((20,), 35, 4000)),
+    "batch6": (((0,), 15, 1000), ((8,), 20, 2000), ((10,), 24, 1000),
+               ((18,), 28, 2000), ((20,), 32, 4000), ((30,), 35, 8000)),
+}
+
+
+def batch_payload(case):
+    effects = BATCH_CASES[case]
+    if not 1 <= len(effects) <= 6:
+        raise ValueError("Bench batches are limited to six complete tracks")
+    return b"".join(frame(motors, level, duration)
+                    for motors, level, duration in effects)
+
+
 async def direct(name, case):
     from bleak import BleakClient, BleakScanner
     found = await BleakScanner.discover(timeout=8, return_adv=True)
@@ -98,6 +117,20 @@ async def direct(name, case):
         try:
             if case is None:
                 await asyncio.sleep(1)
+            elif case in BATCH_CASES:
+                payload = batch_payload(case)
+                # Windows can initially report the default 20-byte capacity;
+                # permit the connection to finish the negotiated MTU update.
+                for _ in range(10):
+                    if rx.max_write_without_response_size >= len(payload):
+                        break
+                    await asyncio.sleep(.2)
+                if rx.max_write_without_response_size < len(payload):
+                    raise RuntimeError("Negotiated write capacity too small; no vibration sent")
+                print("Negotiated write capacity:", rx.max_write_without_response_size, "bytes", flush=True)
+                await conn.write_gatt_char(rx, payload, response=False)
+                await asyncio.sleep(max(x[2] for x in BATCH_CASES[case])/1000 + .5)
+                print(f"{len(payload)//20} bounded tracks sent in one write; physical observation required.", flush=True)
             else:
                 for motors, level, duration, pause in CASES[case]:
                     await conn.write_gatt_char(rx, frame(motors, level, duration), response=False)
@@ -116,7 +149,7 @@ def main():
         p = sub.add_parser(command)
         p.add_argument("--name", required=True, help="Exact advertised name of your vest")
         if command == "bench":
-            p.add_argument("--case", required=True, choices=CASES)
+            p.add_argument("--case", required=True, choices=tuple(CASES)+tuple(BATCH_CASES))
             p.add_argument("--unoccupied-ems-disconnected", required=True, action="store_true",
                            help="Confirm vest is unoccupied and EMS electrodes physically disconnected")
     args = parser.parse_args()
